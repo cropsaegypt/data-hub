@@ -1,0 +1,45 @@
+# Security & Credentials - NEVER COMMIT
+*.env
+*.env.local
+*.env.*.local
+*.json.key
+*credentials*.json
+gdrive_credentials.json
+whatsapp-bot-*.json
+
+# Databases & Local Storage
+*.db
+*.sqlite
+*.sqlite3
+backend/storage/
+backend/gdrive_vault/
+backend/data/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+env/
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Node / Next.js
+node_modules/
+frontend/node_modules/
+frontend/.next/
+.next/
+out/
+.vercel
+*.tsbuildinfo
+next-env.d.ts
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
