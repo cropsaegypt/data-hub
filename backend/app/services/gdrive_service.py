@@ -1,4 +1,5 @@
 import os
+import json
 import shutil
 import hashlib
 from pathlib import Path
@@ -15,6 +16,18 @@ class GDriveService:
     def get_service(cls):
         if cls._service:
             return cls._service
+
+        if settings.GDRIVE_CREDENTIALS_JSON:
+            try:
+                from google.oauth2 import service_account
+                from googleapiclient.discovery import build
+                info = json.loads(settings.GDRIVE_CREDENTIALS_JSON)
+                credentials = service_account.Credentials.from_service_account_info(info, scopes=SCOPES)
+                cls._service = build('drive', 'v3', credentials=credentials)
+                cls._configured = True
+                return cls._service
+            except Exception as e:
+                print(f"[GDriveService] Error loading GDRIVE_CREDENTIALS_JSON: {e}")
 
         cred_path = Path(settings.GDRIVE_CREDENTIALS_FILE)
         if not cred_path.exists():
@@ -47,8 +60,7 @@ class GDriveService:
 
     @classmethod
     def is_live_api(cls) -> bool:
-        cred_path = Path(settings.GDRIVE_CREDENTIALS_FILE)
-        return cred_path.exists() and (cls.get_service() is not None)
+        return (bool(settings.GDRIVE_CREDENTIALS_JSON) or Path(settings.GDRIVE_CREDENTIALS_FILE).exists()) and (cls.get_service() is not None)
 
     @classmethod
     def is_configured(cls) -> bool:

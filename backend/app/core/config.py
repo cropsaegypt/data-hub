@@ -4,6 +4,7 @@ from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 load_dotenv(BASE_DIR / ".env")
+IS_VERCEL = bool(os.getenv("VERCEL"))
 
 class Settings:
     PROJECT_NAME: str = "Cropsa Data Center"
@@ -16,11 +17,20 @@ class Settings:
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7  # 7 days
     
     # Database
-    DATABASE_URL: str = os.getenv("DATABASE_URL", f"sqlite:///{BASE_DIR}/documind.db")
+    DATABASE_URL: str = os.getenv(
+        "DATABASE_URL",
+        "sqlite:////tmp/documind.db" if IS_VERCEL else f"sqlite:///{BASE_DIR}/documind.db"
+    )
     
     # Storage
-    STORAGE_DIR: Path = Path(os.getenv("STORAGE_DIR", str(BASE_DIR / "storage" / "uploads")))
-    BACKUP_DIR: Path = Path(os.getenv("BACKUP_DIR", str(BASE_DIR / "storage" / "backups")))
+    STORAGE_DIR: Path = Path(os.getenv(
+        "STORAGE_DIR",
+        "/tmp/storage/uploads" if IS_VERCEL else str(BASE_DIR / "storage" / "uploads")
+    ))
+    BACKUP_DIR: Path = Path(os.getenv(
+        "BACKUP_DIR",
+        "/tmp/storage/backups" if IS_VERCEL else str(BASE_DIR / "storage" / "backups")
+    ))
     
     # Antigravity Workspace Backup source directory
     ANTIGRAVITY_PROJECTS_DIR: Path = Path(os.getenv("ANTIGRAVITY_PROJECTS_DIR", "D:\\antigravity"))
@@ -32,6 +42,7 @@ class Settings:
     
     # Google Drive Integration
     GDRIVE_CREDENTIALS_FILE: str = os.getenv("GDRIVE_CREDENTIALS_FILE", str(BASE_DIR / "gdrive_credentials.json"))
+    GDRIVE_CREDENTIALS_JSON: str = os.getenv("GDRIVE_CREDENTIALS_JSON", "")
     GDRIVE_BACKUP_FOLDER_NAME: str = os.getenv("GDRIVE_BACKUP_FOLDER_NAME", "Cropsa_Data_Center_Vault")
 
     # Firebase Firestore Integration
