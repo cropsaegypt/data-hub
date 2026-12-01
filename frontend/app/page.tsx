@@ -56,7 +56,7 @@ import {
   Info
 } from 'lucide-react';
 import { CropsaLogo } from '../components/CropsaLogo';
-import { apiRequest, getToken, setToken, clearToken, getCurrentUser, setCurrentUser } from '../lib/api';
+import { apiRequest, API_BASE, SERVER_BASE, getToken, setToken, clearToken, getCurrentUser, setCurrentUser } from '../lib/api';
 
 export default function CropsaDataCenterApp() {
   const [currentUser, setCurrentUserState] = useState<any>(null);
@@ -1426,7 +1426,7 @@ export default function CropsaDataCenterApp() {
                             <div className="flex items-center gap-2">
                               <span className="font-semibold text-slate-600 truncate max-w-[80px]">{file.uploader_name}</span>
                               <a
-                                href={`http://localhost:8000/api/v1/files/${file.id}/download`}
+                                href={`${API_BASE}/files/${file.id}/download`}
                                 onClick={(e) => e.stopPropagation()}
                                 title="تحميل الملف"
                                 className="p-1 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 rounded"
@@ -1483,7 +1483,7 @@ export default function CropsaDataCenterApp() {
                               <td className="p-3 text-center" onClick={(e) => e.stopPropagation()}>
                                 <div className="flex items-center justify-center gap-1.5">
                                   <a
-                                    href={`http://localhost:8000/api/v1/files/${file.id}/download`}
+                                    href={`${API_BASE}/files/${file.id}/download`}
                                     title="تحميل"
                                     className="p-1.5 text-slate-500 hover:text-emerald-600 hover:bg-slate-100 rounded-lg transition-colors"
                                   >
@@ -1702,7 +1702,7 @@ export default function CropsaDataCenterApp() {
 
                 <div className="pt-2 flex items-center gap-3">
                   <a
-                    href="http://localhost:8000/api/v1/sync/client-script"
+                    href={`${API_BASE}/sync/client-script`}
                     download="cropsa_backup_client.py"
                     className="px-5 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs rounded-xl shadow-xs hover:shadow-md transition-all flex items-center gap-2 cursor-pointer"
                   >
@@ -1767,7 +1767,7 @@ export default function CropsaDataCenterApp() {
 
                 {/* Generated Live Command Card */}
                 {(() => {
-                  const cmd = `python cropsa_backup_client.py --server http://localhost:8000 --token cropsa-datacenter-super-secure-key-2026 --project ${selectedApiProject}${apiBackupScope === 'db' ? ' --db-only' : ''}${apiRunMode === 'daemon' ? ` --interval ${apiInterval}` : ''}`;
+                  const cmd = `python cropsa_backup_client.py --server ${SERVER_BASE} --token cropsa-datacenter-super-secure-key-2026 --project ${selectedApiProject}${apiBackupScope === 'db' ? ' --db-only' : ''}${apiRunMode === 'daemon' ? ` --interval ${apiInterval}` : ''}`;
                   return (
                     <div className="bg-slate-900 text-slate-100 rounded-2xl p-5 shadow-sm space-y-3 font-mono text-xs">
                       <div className="flex items-center justify-between text-slate-400 text-[11px] font-sans pb-2 border-b border-slate-800">
@@ -1797,7 +1797,7 @@ export default function CropsaDataCenterApp() {
                   <div className="flex items-center justify-between text-slate-400 text-[11px] font-sans pb-1 border-b border-slate-800">
                     <span>إرسال أرشيف عبر Curl / Webhook مباشرة من أي سيرفر خارجي:</span>
                     <button
-                      onClick={() => copyToClipboard('curl -X POST http://localhost:8000/api/v1/sync/agent-backup -H "X-API-Key: cropsa-datacenter-super-secure-key-2026" -F "project_name=MyProject" -F "file=@backup.zip"', 'cmd3')}
+                      onClick={() => copyToClipboard(`curl -X POST ${API_BASE}/sync/agent-backup -H "X-API-Key: cropsa-datacenter-super-secure-key-2026" -F "project_name=MyProject" -F "file=@backup.zip"`, 'cmd3')}
                       className="text-emerald-400 hover:text-emerald-300 flex items-center gap-1 cursor-pointer font-sans"
                     >
                       {copiedCmd === 'cmd3' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
@@ -1805,10 +1805,10 @@ export default function CropsaDataCenterApp() {
                     </button>
                   </div>
                   <pre className="overflow-x-auto text-emerald-300 py-1">
-                    curl -X POST http://localhost:8000/api/v1/sync/agent-backup \
-                      -H "X-API-Key: cropsa-datacenter-super-secure-key-2026" \
-                      -F "project_name=MyProject" \
-                      -F "file=@backup.zip"
+                    {`curl -X POST ${API_BASE}/sync/agent-backup \\
+  -H "X-API-Key: cropsa-datacenter-super-secure-key-2026" \\
+  -F "project_name=MyProject" \\
+  -F "file=@backup.zip"`}
                   </pre>
                 </div>
               </div>
@@ -2599,7 +2599,7 @@ export default function CropsaDataCenterApp() {
 
               <div className="flex items-center gap-2">
                 <a
-                  href={`http://localhost:8000/api/v1/files/${selectedFileForPreview.id}/download`}
+                  href={`${API_BASE}/files/${selectedFileForPreview.id}/download`}
                   className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-xs cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
