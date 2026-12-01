@@ -89,8 +89,45 @@ class GDriveService:
         if cls.is_live_api():
             service = cls.get_service()
             try:
-                query = f"mimeType='application/vnd.google-apps.folder' and name='{folder_name}' and trashed=false"
-                results = service.files().list(q=query, spaces='drive', fields='files(id, name)').execute()
+                # 1. Prefer a folder explicitly shared by the user with the Service Account
+                shared_res = service.files().list(
+                    q="sharedWithMe=true and mimeType='application/vnd.google-apps.folder' and trashed=false",
+                    spaces='drive',
+                    fields='files(id, name)',
+                    supportsAllDrives=True,
+                    includeItemsFromAllDrives=True
+                ).execute()
+                shared_items = shared_res.get('files', [])
+                if shared_items:
+                    # Check if subfolder exists inside the shared root folder
+                    root_id = shared_items[0]['id']
+                    if folder_name == settings.GDRIVE_BACKUP_FOLDER_NAME:
+                        return root_id
+                    safe_name = folder_name.replace("'", "\\'")
+                    sub_q = f"mimeType='application/vnd.google-apps.folder' and name='{safe_name}' and '{root_id}' in parents and trashed=false"
+                    sub_res = service.files().list(
+                        q=sub_q, spaces='drive', fields='files(id, name)',
+                        supportsAllDrives=True, includeItemsFromAllDrives=True
+                    ).execute()
+                    if sub_res.get('files'):
+                        return sub_res['files'][0]['id']
+                    sub_meta = {
+                        'name': folder_name,
+                        'mimeType': 'application/vnd.google-apps.folder',
+                        'parents': [root_id]
+                    }
+                    sub_folder = service.files().create(
+                        body=sub_meta, fields='id', supportsAllDrives=True
+                    ).execute()
+                    return sub_folder.get('id')
+
+                # 2. Fallback: look for folder in own Drive
+                safe_name = folder_name.replace("'", "\\'")
+                query = f"mimeType='application/vnd.google-apps.folder' and name='{safe_name}' and trashed=false"
+                results = service.files().list(
+                    q=query, spaces='drive', fields='files(id, name)',
+                    supportsAllDrives=True, includeItemsFromAllDrives=True
+                ).execute()
                 items = results.get('files', [])
 
                 if items:
@@ -100,7 +137,7 @@ class GDriveService:
                     'name': folder_name,
                     'mimeType': 'application/vnd.google-apps.folder'
                 }
-                folder = service.files().create(body=folder_metadata, fields='id').execute()
+                folder = service.files().create(body=folder_metadata, fields='id', supportsAllDrives=True).execute()
                 return folder.get('id')
             except Exception as e:
                 print(f"[GDriveService] Error getting/creating folder: {e}")
@@ -135,11 +172,13 @@ class GDriveService:
                 uploaded_file = service.files().create(
                     body=file_metadata,
                     media_body=media,
-                    fields='id, webViewLink, webContentLink'
+                    fields='id, webViewLink, webContentLink',
+                    supportsAllDrives=True
                 ).execute()
 
                 return {
                     "success": True,
+                    "gdrive_live": True,
                     "file_id": uploaded_file.get('id'),
                     "web_view_link": uploaded_file.get('webViewLink'),
                     "download_link": uploaded_file.get('webContentLink')

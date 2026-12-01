@@ -205,10 +205,153 @@ def list_files(
 
     result = []
     for f in files:
+        # Per-file visibility RBAC
+        if current_user.role != UserRole.ADMIN.value and f.uploader_id != current_user.id:
+            allowed_u = (f.allowed_user_ids or "*").strip()
+            if allowed_u != "*":
+                allowed_list = [x.strip() for x in allowed_u.split(",") if x.strip()]
+                if str(current_user.id) not in allowed_list:
+                    continue
         f_out = FileOut.model_validate(f)
         f_out.uploader_name = f.uploader.full_name or f.uploader.username if f.uploader else "غير معروف"
         result.append(f_out)
     return result
+
+@router.put("/{file_id}/permissions")
+def update_file_permissions(
+    file_id: int,
+    allowed_user_ids: str = Query("*", description="* للجميع أو أرقام المستخدمين مفصولة بفاصلة مثل 2,3"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_uploader_or_admin)
+):
+    f = db.query(ArchivedFile).filter(ArchivedFile.id == file_id, ArchivedFile.is_deleted == False).first()
+    if not f:
+        raise HTTPException(status_code=404, detail="الملف غير موجود")
+    if current_user.role != UserRole.ADMIN.value and f.uploader_id != current_user.id:
+        raise HTTPException(status_code=403, detail="ليس لديك صلاحية تعديل صلاحيات هذا الملف")
+
+    f.allowed_user_ids = allowed_user_ids.strip() or "*"
+    db.commit()
+    FirebaseService.sync_doc("files", f.id, {"allowed_user_ids": f.allowed_user_ids})
+    return {"message": "تم تحديث صلاحيات مشاهدة الملف بنجاح", "allowed_user_ids": f.allowed_user_ids}
+
+@router.post("/import-url", response_model=FileUploadResponse)
+def import_file_from_url(
+    request: Request,
+    url: str = Form(...),
+    folder_id: Optional[int] = Form(None),
+    tags: Optional[str] = Form(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_uploader_or_admin)
+):
+    import requests as req_lib
+    import hashlib
+    import mimetypes
+    import uuid
+    from urllib.parse import urlparse, unquote
+    from app.core.config import settings
+
+    if folder_id is not None:
+        allowed = get_user_allowed_folder_ids(current_user, db)
+        if allowed is not None and folder_id not in allowed:
+            raise HTTPException(status_code=403, detail="ليس لديك صلاحية الرفع في هذا المجلد")
+
+    try:
+        resp = req_lib.get(url.strip(), timeout=30, stream=True, allow_redirects=True)
+        resp.raise_for_status()
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"تعذر تحميل الملف من الرابط: {str(e)}")
+
+    content_type = (resp.headers.get("content-type") or "").split(";")[0].strip()
+    cd = resp.headers.get("content-disposition", "")
+    filename = None
+    if "filename=" in cd:
+        filename = cd.split("filename=")[-1].strip().strip('"').strip("'")
+    if not filename:
+        parsed_path = unquote(urlparse(resp.url).path)
+        filename = Path(parsed_path).name or f"imported_{uuid.uuid4().hex[:8]}"
+
+    if "." not in filename and content_type:
+        ext = mimetypes.guess_extension(content_type)
+        if ext:
+            filename = f"{filename}{ext}"
+
+    content_bytes = resp.content
+    file_size = len(content_bytes)
+    file_hash = hashlib.sha256(content_bytes).hexdigest()
+
+    existing_file = db.query(ArchivedFile).filter(
+        ArchivedFile.hash_sha256 == file_hash,
+        ArchivedFile.is_deleted == False
+    ).first()
+    if existing_file:
+        f_out = FileOut.model_validate(existing_file)
+        f_out.uploader_name = existing_file.uploader.full_name or existing_file.uploader.username
+        return {"message": "الملف موجود بالفعل ومؤرشف مسبقاً", "file": f_out, "is_duplicate": True}
+
+    safe_stored_name = f"{uuid.uuid4().hex[:12]}_{filename}"
+    saved_path = settings.STORAGE_DIR / safe_stored_name
+    with open(saved_path, "wb") as out_f:
+        out_f.write(content_bytes)
+
+    mime = content_type or mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    detected_cat = StorageService.detect_category(filename, mime)
+    extracted_text = ParserService.extract_text(saved_path, mime)
+
+    db_file = ArchivedFile(
+        filename=saved_path.name,
+        original_name=filename,
+        file_path=str(saved_path),
+        file_size=file_size,
+        mime_type=mime,
+        file_category=detected_cat,
+        hash_sha256=file_hash,
+        folder_id=folder_id,
+        extracted_text=extracted_text,
+        tags=tags or "imported-url",
+        uploader_id=current_user.id
+    )
+    db.add(db_file)
+    db.commit()
+    db.refresh(db_file)
+
+    try:
+        if GDriveService.is_configured():
+            upload_res = GDriveService.upload_file(saved_path, filename)
+            if upload_res.get("success"):
+                db_file.is_synced_gdrive = True
+                db_file.gdrive_file_id = upload_res.get("file_id")
+                db_file.gdrive_link = upload_res.get("web_view_link")
+                db.commit()
+                db.refresh(db_file)
+    except Exception:
+        pass
+
+    AuditService.log(
+        db=db,
+        action="import_url",
+        user=current_user,
+        target_type="file",
+        target_id=str(db_file.id),
+        target_name=db_file.original_name,
+        details={"source_url": url, "category": detected_cat, "file_size": file_size},
+        request=request
+    )
+
+    FirebaseService.sync_doc("files", db_file.id, {
+        "id": db_file.id,
+        "original_name": db_file.original_name,
+        "file_category": db_file.file_category,
+        "file_size": db_file.file_size,
+        "folder_id": db_file.folder_id,
+        "is_synced_gdrive": db_file.is_synced_gdrive,
+        "gdrive_link": db_file.gdrive_link,
+        "created_at": db_file.created_at.isoformat() if db_file.created_at else None
+    })
+
+    f_out = FileOut.model_validate(db_file)
+    f_out.uploader_name = current_user.full_name or current_user.username
+    return {"message": "تم استيراد الملف وتصنيفه بنجاح", "file": f_out, "is_duplicate": False}
 
 @router.put("/{file_id}/move")
 def move_file(
@@ -286,6 +429,34 @@ def download_file(
         path=str(file_path),
         filename=f.original_name,
         media_type=f.mime_type or "application/octet-stream"
+    )
+
+@router.get("/{file_id}/view")
+def view_file_inline(
+    file_id: int,
+    token: Optional[str] = Query(None),
+    db: Session = Depends(get_db)
+):
+    """عرض الملف مباشرة داخل المتصفح (صور، PDF، فيديو، نصوص)"""
+    from app.core.security import decode_access_token
+    if not token:
+        raise HTTPException(status_code=401, detail="مطلوب توكن المصادقة")
+    payload = decode_access_token(token)
+    if not payload or not payload.get("sub"):
+        raise HTTPException(status_code=401, detail="جلسة غير صالحة")
+
+    f = db.query(ArchivedFile).filter(ArchivedFile.id == file_id, ArchivedFile.is_deleted == False).first()
+    if not f:
+        raise HTTPException(status_code=404, detail="الملف غير موجود")
+
+    file_path = Path(f.file_path)
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail="الملف الفعلي غير متوفر")
+
+    return FileResponse(
+        path=str(file_path),
+        media_type=f.mime_type or "application/octet-stream",
+        headers={"Content-Disposition": f'inline; filename="{f.original_name}"'}
     )
 
 @router.put("/{file_id}/rename")

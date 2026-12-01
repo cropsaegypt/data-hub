@@ -20,6 +20,7 @@ class FileOut(BaseModel):
     tags: Optional[str] = None
     uploader_id: int
     uploader_name: Optional[str] = None
+    allowed_user_ids: Optional[str] = "*"
     is_synced_gdrive: bool
     gdrive_link: Optional[str] = None
     created_at: datetime

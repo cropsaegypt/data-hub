@@ -6,7 +6,7 @@ from app.core.config import settings
 from app.database.session import engine, Base, SessionLocal
 from app.database.models import User, UserRole, Folder
 from app.core.security import get_password_hash
-from app.api import auth, files, search, chat, audit, backup, folders, sync
+from app.api import auth, files, search, chat, audit, backup, folders, sync, share
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("DocuMind")
@@ -136,6 +136,7 @@ app.include_router(audit.router, prefix=settings.API_V1_STR)
 app.include_router(backup.router, prefix=settings.API_V1_STR)
 app.include_router(folders.router, prefix=settings.API_V1_STR)
 app.include_router(sync.router, prefix=settings.API_V1_STR)
+app.include_router(share.router, prefix=settings.API_V1_STR)
 
 @app.get("/api/health")
 def health_check():

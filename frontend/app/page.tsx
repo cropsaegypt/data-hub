@@ -136,6 +136,29 @@ export default function CropsaDataCenterApp() {
   // Dashboard Summary State
   const [dashboardSummary, setDashboardSummary] = useState<any>(null);
 
+  // Sidebar & Luxury UX State
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [libraryMenuOpen, setLibraryMenuOpen] = useState(true);
+  const [dragOverFolderId, setDragOverFolderId] = useState<number | null>(null);
+
+  // Upload Progress, Speed, ETA & URL Import State
+  const [uploadMode, setUploadMode] = useState<'file' | 'url'>('file');
+  const [importUrl, setImportUrl] = useState('');
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadSpeedText, setUploadSpeedText] = useState('');
+  const [uploadEtaText, setUploadEtaText] = useState('');
+
+  // Share Modal State (Public / Auth / Password)
+  const [shareModalTarget, setShareModalTarget] = useState<{ type: 'folder' | 'file'; id: number; name: string } | null>(null);
+  const [shareMode, setShareMode] = useState<'public' | 'auth' | 'password'>('public');
+  const [shareCustomPassword, setShareCustomPassword] = useState('');
+  const [shareResult, setShareResult] = useState<any | null>(null);
+  const [shareLoading, setShareLoading] = useState(false);
+
+  // Per-File Visibility Permissions Modal State
+  const [filePermsTarget, setFilePermsTarget] = useState<any | null>(null);
+  const [fileAllowedUsers, setFileAllowedUsers] = useState<number[]>([]);
+
   // Helper: Check if current user has permission
   const userHasPerm = (perm: string) => {
     if (!currentUser) return false;
@@ -370,29 +393,113 @@ export default function CropsaDataCenterApp() {
     setExpandedFolders(prev => ({ ...prev, [folderId]: !prev[folderId] }));
   };
 
-  // Upload Handler
+  // Fast XHR Upload with Progress %, Speed & ETA
+  const uploadFileWithProgress = (file: File, targetFolderId: string | number | null, category = 'auto', tags = '') => {
+    return new Promise<any>((resolve, reject) => {
+      const formData = new FormData();
+      formData.append('file', file);
+      if (category && category !== 'auto') formData.append('category', category);
+      if (targetFolderId !== null && targetFolderId !== '') formData.append('folder_id', String(targetFolderId));
+      formData.append('sync_to_gdrive', syncGdrive ? 'true' : 'false');
+      if (tags) formData.append('tags', tags);
+
+      const xhr = new XMLHttpRequest();
+      const startTime = Date.now();
+      xhr.open('POST', `${API_BASE}/files/upload`);
+      const token = getToken();
+      if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable) {
+          const pct = Math.round((ev.loaded / ev.total) * 100);
+          setUploadProgress(pct);
+          const elapsedSec = Math.max((Date.now() - startTime) / 1000, 0.1);
+          const speedBytesPerSec = ev.loaded / elapsedSec;
+          const speedMB = speedBytesPerSec / (1024 * 1024);
+          setUploadSpeedText(speedMB >= 1 ? `${speedMB.toFixed(1)} MB/s` : `${(speedBytesPerSec / 1024).toFixed(0)} KB/s`);
+          const remainingBytes = ev.total - ev.loaded;
+          const etaSec = Math.ceil(remainingBytes / Math.max(speedBytesPerSec, 1));
+          setUploadEtaText(etaSec > 60 ? `${Math.ceil(etaSec / 60)} دقيقة` : `${etaSec} ثانية`);
+        }
+      };
+
+      xhr.onload = () => {
+        try {
+          const json = JSON.parse(xhr.responseText);
+          if (xhr.status >= 200 && xhr.status < 300) resolve(json);
+          else reject(new Error(json.detail || 'فشل رفع الملف'));
+        } catch {
+          reject(new Error('استجابة غير صالحة من الخادم'));
+        }
+      };
+      xhr.onerror = () => reject(new Error('تعذر الاتصال بالخادم أثناء الرفع'));
+      xhr.send(formData);
+    });
+  };
+
+  // Direct Drag & Drop into a Specific Folder Card
+  const handleDirectDropToFolder = async (file: File, folder: any) => {
+    setUploading(true);
+    setUploadProgress(0);
+    setUploadSpeedText('');
+    setUploadEtaText('');
+    setUploadError(null);
+    setUploadSuccess(null);
+    setShowUploadModal(true);
+    setUploadMode('file');
+    setSelectedUploadFile(file);
+    setUploadTargetFolderId(String(folder.id));
+
+    try {
+      await uploadFileWithProgress(file, folder.id, 'auto', '');
+      setUploadProgress(100);
+      setUploadSuccess(`تم رفع "${file.name}" داخل مجلد "${folder.name}" بنجاح!`);
+      fetchFiles(currentFolderId, fileFilterCategory);
+      fetchFolders();
+      fetchAuditStats();
+      setTimeout(() => {
+        setShowUploadModal(false);
+        setUploadSuccess(null);
+        setSelectedUploadFile(null);
+      }, 1200);
+    } catch (err: any) {
+      setUploadError(err.message || 'فشل الرفع');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  // Upload or URL Import Submit Handler
   const handleUploadSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedUploadFile) return;
-
     setUploading(true);
     setUploadError(null);
     setUploadSuccess(null);
-
-    const formData = new FormData();
-    formData.append('file', selectedUploadFile);
-    if (uploadCategory && uploadCategory !== 'auto') formData.append('category', uploadCategory);
-    if (uploadTargetFolderId) formData.append('folder_id', uploadTargetFolderId);
-    formData.append('sync_to_gdrive', syncGdrive ? 'true' : 'false');
-    if (uploadTags) formData.append('tags', uploadTags);
+    setUploadProgress(0);
+    setUploadSpeedText('');
+    setUploadEtaText('');
 
     try {
-      const res = await apiRequest<any>('/files/upload', {
-        method: 'POST',
-        body: formData
-      });
-      setUploadSuccess(`تم رفع وأرشفة الملف "${selectedUploadFile.name}" بنجاح!`);
-      setSelectedUploadFile(null);
+      if (uploadMode === 'url') {
+        if (!importUrl.trim()) return;
+        const fd = new FormData();
+        fd.append('url', importUrl.trim());
+        const targetF = uploadTargetFolderId || (currentFolderId ? String(currentFolderId) : '');
+        if (targetF) fd.append('folder_id', targetF);
+        if (uploadTags) fd.append('tags', uploadTags);
+
+        const res = await apiRequest<any>('/files/import-url', { method: 'POST', body: fd });
+        setUploadProgress(100);
+        setUploadSuccess(`تم استيراد وتصنيف "${res.file?.original_name}" من الرابط بنجاح!`);
+        setImportUrl('');
+      } else {
+        if (!selectedUploadFile) return;
+        const targetF = uploadTargetFolderId || (currentFolderId ? String(currentFolderId) : '');
+        await uploadFileWithProgress(selectedUploadFile, targetF, uploadCategory, uploadTags);
+        setUploadProgress(100);
+        setUploadSuccess(`تم رفع وأرشفة الملف "${selectedUploadFile.name}" بنجاح!`);
+        setSelectedUploadFile(null);
+      }
       setUploadTags('');
       fetchFiles(currentFolderId, fileFilterCategory);
       fetchFolders();
@@ -400,11 +507,52 @@ export default function CropsaDataCenterApp() {
       setTimeout(() => {
         setShowUploadModal(false);
         setUploadSuccess(null);
-      }, 1500);
+      }, 1300);
     } catch (err: any) {
-      setUploadError(err.message || 'حدث خطأ أثناء رفع الملف');
+      setUploadError(err.message || 'حدث خطأ أثناء العملية');
     } finally {
       setUploading(false);
+    }
+  };
+
+  // Create Share Link Handler
+  const handleCreateShare = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!shareModalTarget) return;
+    setShareLoading(true);
+    setShareResult(null);
+    try {
+      const res = await apiRequest<any>('/share', {
+        method: 'POST',
+        body: JSON.stringify({
+          target_type: shareModalTarget.type,
+          target_id: shareModalTarget.id,
+          share_mode: shareMode,
+          custom_password: shareMode === 'password' ? shareCustomPassword : null
+        })
+      });
+      const fullUrl = `${window.location.origin}${res.share_path}`;
+      setShareResult({ ...res, full_url: fullUrl });
+    } catch (err: any) {
+      alert(err.message || 'فشل إنشاء رابط المشاركة');
+    } finally {
+      setShareLoading(false);
+    }
+  };
+
+  // Save Per-File Visibility Permissions
+  const handleSaveFilePerms = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!filePermsTarget) return;
+    try {
+      const val = fileAllowedUsers.length > 0 ? fileAllowedUsers.join(',') : '*';
+      await apiRequest(`/files/${filePermsTarget.id}/permissions?allowed_user_ids=${encodeURIComponent(val)}`, {
+        method: 'PUT'
+      });
+      setFilePermsTarget(null);
+      fetchFiles(currentFolderId, fileFilterCategory);
+    } catch (err: any) {
+      alert(err.message || 'فشل تحديث صلاحيات الملف');
     }
   };
 
@@ -734,234 +882,236 @@ export default function CropsaDataCenterApp() {
       )}
 
       {/* ======================================= */}
-      {/* SIDEBAR NAVIGATION                       */}
+      {/* SIDEBAR NAVIGATION (COLLAPSIBLE & LUXURY) */}
       {/* ======================================= */}
-      <aside className="w-72 bg-white border-l border-slate-200/80 flex flex-col flex-shrink-0 shadow-sm z-30">
+      <aside className={`${sidebarCollapsed ? 'w-20' : 'w-72'} bg-white border-l border-slate-200/80 flex flex-col flex-shrink-0 shadow-sm z-30 transition-all duration-300`}>
         
-        {/* Brand Header */}
-        <div className="p-5 border-b border-slate-100 flex items-center justify-between">
-          <CropsaLogo variant="horizontal" showSubtitle={true} />
+        {/* Brand Header + Collapse Toggle */}
+        <div className="p-4 border-b border-slate-100 flex items-center justify-between gap-2">
+          {sidebarCollapsed ? (
+            <div className="mx-auto">
+              <CropsaLogo variant="icon-only" />
+            </div>
+          ) : (
+            <CropsaLogo variant="horizontal" showSubtitle={true} />
+          )}
+          <button
+            onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
+            title={sidebarCollapsed ? 'توسيع القائمة' : 'طي القائمة الجانبية'}
+            className="p-1.5 text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg transition-colors cursor-pointer flex-shrink-0"
+          >
+            {sidebarCollapsed ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+          </button>
         </div>
 
         {/* Main Navigation Links */}
-        <div className="p-3 space-y-1 border-b border-slate-100">
+        <div className="flex-1 overflow-y-auto p-3 space-y-4">
           
-          {/* 1. HOME & AI SEARCH - ADMIN ONLY */}
+          {/* SECTION 1: LIBRARY & FOLDERS DROPDOWN */}
+          <div className="space-y-1">
+            {!sidebarCollapsed && (
+              <p className="px-3 text-[10px] font-extrabold text-slate-400 uppercase tracking-wider mb-1">المساحة والمكتبة</p>
+            )}
+
+            <div className="space-y-1">
+              <div
+                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
+                  activeTab === 'drive' && currentFolderId === null
+                    ? 'bg-gradient-to-l from-emerald-50 to-emerald-100/60 text-emerald-900 shadow-2xs border border-emerald-200/60'
+                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                }`}
+                onClick={() => { setCurrentFolderId(null); setCurrentFolderName('كافة الملفات والأقسام'); setActiveTab('drive'); }}
+              >
+                <div className={`flex items-center gap-3 min-w-0 ${sidebarCollapsed ? 'mx-auto' : ''}`}>
+                  <HardDrive className={`w-4 h-4 flex-shrink-0 ${activeTab === 'drive' && currentFolderId === null ? 'text-emerald-600' : 'text-slate-400'}`} />
+                  {!sidebarCollapsed && <span className="truncate">المكتبة وكافة الملفات</span>}
+                </div>
+                {!sidebarCollapsed && (
+                  <button
+                    onClick={(e) => { e.stopPropagation(); setLibraryMenuOpen(!libraryMenuOpen); }}
+                    title="إظهار / إخفاء المجلدات"
+                    className="p-1 rounded-lg hover:bg-emerald-200/50 text-slate-400 hover:text-emerald-800"
+                  >
+                    {libraryMenuOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronLeft className="w-3.5 h-3.5" />}
+                  </button>
+                )}
+              </div>
+
+              {/* DROPDOWN MENU: FOLDERS DIRECTLY UNDER LIBRARY */}
+              {!sidebarCollapsed && libraryMenuOpen && (
+                <div className="pr-3 mr-3 border-r-2 border-emerald-100 space-y-1 pt-1">
+                  <div className="flex items-center justify-between px-2 py-1 text-[10px] font-bold text-slate-400">
+                    <span>المجلدات ({folders.filter((f: any) => !f.name.toLowerCase().includes('antigravity')).length})</span>
+                    {(currentUser.role === 'admin' || userHasPerm('upload')) && (
+                      <button
+                        onClick={() => setShowNewFolderModal(true)}
+                        title="إنشاء مجلد جديد"
+                        className="p-0.5 hover:bg-emerald-50 rounded text-emerald-600 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  {folders.filter((f: any) => !f.name.toLowerCase().includes('antigravity')).map((f: any) => {
+                    const isExpanded = !!expandedFolders[f.id];
+                    const isSelected = activeTab === 'drive' && currentFolderId === f.id;
+                    const subList = allFlatFolders.filter(sf => sf.parent_id === f.id && !sf.name.toLowerCase().includes('antigravity'));
+
+                    return (
+                      <div key={f.id} className="space-y-0.5">
+                        <div
+                          className={`flex items-center justify-between px-2.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer transition-all ${
+                            isSelected ? 'bg-emerald-50 text-emerald-900' : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 flex-1 min-w-0" onClick={() => navigateToFolder(f)}>
+                            <FolderIcon className={`w-3.5 h-3.5 flex-shrink-0 ${isSelected ? 'text-emerald-600' : 'text-slate-400'}`} />
+                            <span className="truncate">{f.name}</span>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            {f.files_count > 0 && (
+                              <span className="text-[10px] text-slate-400 font-mono px-1 rounded bg-slate-100">{f.files_count}</span>
+                            )}
+                            {subList.length > 0 && (
+                              <button
+                                onClick={(e) => { e.stopPropagation(); toggleFolderExpand(f.id); }}
+                                className="p-0.5 text-slate-400 hover:text-slate-700 rounded"
+                              >
+                                {isExpanded ? <ChevronDown className="w-3 h-3" /> : <ChevronLeft className="w-3 h-3" />}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {isExpanded && subList.length > 0 && (
+                          <div className="pr-3 mr-2.5 border-r border-slate-200 space-y-0.5">
+                            {subList.map((sf: any) => {
+                              const isSubSelected = activeTab === 'drive' && currentFolderId === sf.id;
+                              return (
+                                <div
+                                  key={sf.id}
+                                  onClick={() => navigateToFolder(sf)}
+                                  className={`flex items-center justify-between px-2 py-1 rounded-lg text-[11px] font-medium cursor-pointer transition-all ${
+                                    isSubSelected ? 'bg-emerald-100/70 text-emerald-900 font-semibold' : 'text-slate-500 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-1.5 truncate">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 flex-shrink-0" />
+                                    <span className="truncate">{sf.name}</span>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* SECTION 2: ADMIN & MANAGEMENT TOOLS - STRICTLY ADMIN ONLY */}
           {currentUser.role === 'admin' && (
-            <button
-              onClick={() => setActiveTab('home')}
-              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
-                activeTab === 'home'
-                  ? 'bg-emerald-50 text-emerald-800 shadow-xs'
-                  : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-              }`}
-            >
-              <Sparkles className={`w-4 h-4 ${activeTab === 'home' ? 'text-emerald-600' : 'text-slate-400'}`} />
-              <span>البداية والذكاء الاصطناعي</span>
-            </button>
-          )}
-
-          {/* 2. FILES & FOLDERS LIBRARY - AVAILABLE FOR ALL USERS */}
-          <button
-            onClick={() => { setCurrentFolderId(null); setCurrentFolderName('كافة الملفات والأقسام'); setActiveTab('drive'); }}
-            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
-              activeTab === 'drive' && currentFolderId === null
-                ? 'bg-emerald-50 text-emerald-800 shadow-xs'
-                : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-            }`}
-          >
-            <HardDrive className={`w-4 h-4 ${activeTab === 'drive' && currentFolderId === null ? 'text-emerald-600' : 'text-slate-400'}`} />
-            <span>المكتبة وكافة الملفات</span>
-          </button>
-
-          {/* 3. ADMIN MANAGEMENT & DEVELOPER TOOLS - STRICTLY ADMIN ONLY */}
-          {currentUser.role === 'admin' && (
-            <>
-              <button
-                onClick={() => setActiveTab('databases')}
-                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
-                  activeTab === 'databases'
-                    ? 'bg-emerald-50 text-emerald-800 shadow-xs'
-                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                }`}
-              >
-                <div className="flex items-center gap-3">
-                  <Database className={`w-4 h-4 ${activeTab === 'databases' ? 'text-emerald-600' : 'text-slate-400'}`} />
-                  <span>نسخ قواعد بيانات Antigravity</span>
-                </div>
-                <span className="text-[9px] bg-purple-100 text-purple-800 px-1.5 py-0.2 rounded font-bold uppercase">
-                  Admin
-                </span>
-              </button>
+            <div className="space-y-1 pt-3 border-t border-slate-100">
+              {!sidebarCollapsed && (
+                <p className="px-3 text-[10px] font-extrabold text-slate-400 uppercase tracking-wider mb-1">إدارة النظام والذكاء</p>
+              )}
 
               <button
-                onClick={() => setActiveTab('sync')}
-                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
-                  activeTab === 'sync'
-                    ? 'bg-emerald-50 text-emerald-800 shadow-xs'
-                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                onClick={() => setActiveTab('home')}
+                title="البداية والذكاء الاصطناعي"
+                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
+                  activeTab === 'home' ? 'bg-emerald-50 text-emerald-800 shadow-2xs' : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
                 }`}
               >
-                <div className="flex items-center gap-3">
-                  <RefreshCw className={`w-4 h-4 ${activeTab === 'sync' ? 'text-emerald-600' : 'text-slate-400'}`} />
-                  <span>المزامنة و API الربط</span>
-                </div>
-                <span className="text-[9px] bg-slate-100 text-slate-600 px-1.5 py-0.2 rounded font-bold uppercase">
-                  API
-                </span>
-              </button>
-
-              <button
-                onClick={() => setActiveTab('users')}
-                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
-                  activeTab === 'users'
-                    ? 'bg-emerald-50 text-emerald-800 shadow-xs'
-                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                }`}
-              >
-                <div className="flex items-center gap-3">
-                  <Users className={`w-4 h-4 ${activeTab === 'users' ? 'text-emerald-600' : 'text-slate-400'}`} />
-                  <span>إدارة المستخدمين والصلاحيات</span>
-                </div>
-                <span className="text-[10px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-bold">
-                  {usersList.length}
-                </span>
+                <Sparkles className={`w-4 h-4 flex-shrink-0 ${sidebarCollapsed ? 'mx-auto' : ''} ${activeTab === 'home' ? 'text-emerald-600' : 'text-slate-400'}`} />
+                {!sidebarCollapsed && <span>الذكاء الاصطناعي Gemini</span>}
               </button>
 
               <button
                 onClick={() => setActiveTab('audit')}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
-                  activeTab === 'audit'
-                    ? 'bg-emerald-50 text-emerald-800 shadow-xs'
-                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                title="لوحة التحكم والإحصائيات"
+                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
+                  activeTab === 'audit' ? 'bg-emerald-50 text-emerald-800 shadow-2xs' : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
                 }`}
               >
-                <Activity className={`w-4 h-4 ${activeTab === 'audit' ? 'text-emerald-600' : 'text-slate-400'}`} />
-                <span>لوحة التحكم والإحصائيات</span>
+                <Activity className={`w-4 h-4 flex-shrink-0 ${sidebarCollapsed ? 'mx-auto' : ''} ${activeTab === 'audit' ? 'text-emerald-600' : 'text-slate-400'}`} />
+                {!sidebarCollapsed && <span>لوحة التحكم والإحصائيات</span>}
               </button>
-            </>
-          )}
-        </div>
 
-        {/* ============================================== */}
-        {/* NESTED FOLDERS & SUBCATEGORIES TREE IN SIDEBAR */}
-        {/* ============================================== */}
-        <div className="flex-1 overflow-y-auto p-3 space-y-1">
-          <div className="flex items-center justify-between px-2 pt-2 pb-1 text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-            <span>الأقسام والمجلدات</span>
-            {currentUser.role === 'admin' && (
               <button
-                onClick={() => { setShowNewFolderModal(true); }}
-                title="إنشاء مجلد جديد"
-                className="p-1 hover:bg-slate-100 rounded text-slate-500 hover:text-emerald-600 cursor-pointer"
+                onClick={() => setActiveTab('users')}
+                title="إدارة المستخدمين والصلاحيات"
+                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
+                  activeTab === 'users' ? 'bg-emerald-50 text-emerald-800 shadow-2xs' : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                }`}
               >
-                <Plus className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-
-          {folders.filter((f: any) => !f.name.toLowerCase().includes('antigravity')).length === 0 ? (
-            <div className="px-3 py-4 text-xs text-slate-400 text-center">لا توجد مجلدات متاحة لك حالياً</div>
-          ) : (
-            folders
-              .filter((f: any) => !f.name.toLowerCase().includes('antigravity'))
-              .map((f: any) => {
-              const isExpanded = !!expandedFolders[f.id];
-              const isSelected = activeTab === 'drive' && currentFolderId === f.id;
-              const subList = allFlatFolders.filter(sf => sf.parent_id === f.id && !sf.name.toLowerCase().includes('antigravity'));
-
-              return (
-                <div key={f.id} className="space-y-0.5">
-                  <div
-                    className={`flex items-center justify-between px-2.5 py-2 rounded-xl text-xs font-semibold cursor-pointer transition-all ${
-                      isSelected
-                        ? 'bg-emerald-50 text-emerald-900'
-                        : 'text-slate-700 hover:bg-slate-100'
-                    }`}
-                  >
-                    <div
-                      className="flex items-center gap-2 flex-1 min-w-0"
-                      onClick={() => navigateToFolder(f)}
-                    >
-                      <FolderIcon className={`w-4 h-4 flex-shrink-0 ${isSelected ? 'text-emerald-600' : 'text-slate-400'}`} />
-                      <span className="truncate">{f.name}</span>
-                    </div>
-
-                    <div className="flex items-center gap-1">
-                      {f.files_count > 0 && (
-                        <span className="text-[10px] text-slate-400 font-mono px-1 rounded bg-slate-100">
-                          {f.files_count}
-                        </span>
-                      )}
-                      {subList.length > 0 && (
-                        <button
-                          onClick={(e) => { e.stopPropagation(); toggleFolderExpand(f.id); }}
-                          className="p-1 text-slate-400 hover:text-slate-700 rounded hover:bg-slate-200"
-                        >
-                          {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronLeft className="w-3.5 h-3.5" />}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Render Subfolders / Subcategories */}
-                  {isExpanded && subList.length > 0 && (
-                    <div className="pr-4 pl-1 space-y-0.5 border-r border-slate-200 mr-3 my-0.5">
-                      {subList.map((sf: any) => {
-                        const isSubSelected = activeTab === 'drive' && currentFolderId === sf.id;
-                        return (
-                          <div
-                            key={sf.id}
-                            onClick={() => navigateToFolder(sf)}
-                            className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-all ${
-                              isSubSelected
-                                ? 'bg-emerald-100/70 text-emerald-900 font-semibold'
-                                : 'text-slate-600 hover:bg-slate-100'
-                            }`}
-                          >
-                            <div className="flex items-center gap-2 truncate">
-                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                              <span className="truncate">{sf.name}</span>
-                            </div>
-                            {sf.files_count > 0 && (
-                              <span className="text-[9px] text-slate-400 font-mono px-1 rounded bg-white">
-                                {sf.files_count}
-                              </span>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
+                <div className={`flex items-center gap-3 ${sidebarCollapsed ? 'mx-auto' : ''}`}>
+                  <Users className={`w-4 h-4 flex-shrink-0 ${activeTab === 'users' ? 'text-emerald-600' : 'text-slate-400'}`} />
+                  {!sidebarCollapsed && <span>المستخدمون والصلاحيات</span>}
                 </div>
-              );
-            })
+                {!sidebarCollapsed && (
+                  <span className="text-[10px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-bold">{usersList.length}</span>
+                )}
+              </button>
+
+              <button
+                onClick={() => setActiveTab('databases')}
+                title="قواعد بيانات Antigravity"
+                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
+                  activeTab === 'databases' ? 'bg-emerald-50 text-emerald-800 shadow-2xs' : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                }`}
+              >
+                <div className={`flex items-center gap-3 ${sidebarCollapsed ? 'mx-auto' : ''}`}>
+                  <Database className={`w-4 h-4 flex-shrink-0 ${activeTab === 'databases' ? 'text-emerald-600' : 'text-slate-400'}`} />
+                  {!sidebarCollapsed && <span>قواعد البيانات والنسخ</span>}
+                </div>
+              </button>
+
+              <button
+                onClick={() => setActiveTab('sync')}
+                title="المزامنة و API الربط"
+                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
+                  activeTab === 'sync' ? 'bg-emerald-50 text-emerald-800 shadow-2xs' : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                }`}
+              >
+                <div className={`flex items-center gap-3 ${sidebarCollapsed ? 'mx-auto' : ''}`}>
+                  <RefreshCw className={`w-4 h-4 flex-shrink-0 ${activeTab === 'sync' ? 'text-emerald-600' : 'text-slate-400'}`} />
+                  {!sidebarCollapsed && <span>المزامنة و API الربط</span>}
+                </div>
+              </button>
+            </div>
           )}
         </div>
 
         {/* User Profile Footer */}
         <div className="p-3 border-t border-slate-100 bg-slate-50/50 flex items-center justify-between">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="relative">
-              <div className="w-8 h-8 rounded-full bg-emerald-600 text-white flex items-center justify-center font-bold text-xs uppercase shadow-xs">
-                {currentUser.username[0]}
+          {!sidebarCollapsed && (
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="relative">
+                <div className="w-8 h-8 rounded-full bg-emerald-600 text-white flex items-center justify-center font-bold text-xs uppercase shadow-xs">
+                  {currentUser.username[0]}
+                </div>
+                <span className="absolute bottom-0 right-0 w-2.5 h-2.5 bg-emerald-500 border-2 border-white rounded-full" />
               </div>
-              <span className="absolute bottom-0 right-0 w-2.5 h-2.5 bg-emerald-500 border-2 border-white rounded-full" />
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-slate-900 truncate leading-tight">
+                  {currentUser.full_name || currentUser.username}
+                </p>
+                <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-100/60 px-1.5 py-0.2 rounded inline-block mt-0.5">
+                  {currentUser.role === 'admin' ? 'مسؤول النظام' : currentUser.role === 'uploader' ? 'مدخل أرشيف' : 'مشاهد'}
+                </span>
+              </div>
             </div>
-            <div className="min-w-0">
-              <p className="text-xs font-bold text-slate-900 truncate leading-tight">
-                {currentUser.full_name || currentUser.username}
-              </p>
-              <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-100/60 px-1.5 py-0.2 rounded inline-block mt-0.5">
-                {currentUser.role === 'admin' ? 'مسؤول النظام' : currentUser.role === 'uploader' ? 'مدخل أرشيف' : 'مشاهد'}
-              </span>
-            </div>
-          </div>
+          )}
 
           <button
             onClick={handleLogout}
             title="تسجيل الخروج"
-            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+            className={`p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer ${sidebarCollapsed ? 'mx-auto' : ''}`}
           >
             <LogOut className="w-4 h-4" />
           </button>
@@ -971,10 +1121,10 @@ export default function CropsaDataCenterApp() {
       {/* ======================================= */}
       {/* MAIN VIEWPORT AREA                      */}
       {/* ======================================= */}
-      <main className="flex-1 flex flex-col min-w-0 overflow-y-auto">
+      <main className="flex-1 flex flex-col min-w-0 overflow-y-auto bg-gradient-to-br from-slate-50 via-white to-emerald-50/20">
 
         {/* Top Header Bar */}
-        <header className="h-16 bg-white border-b border-slate-200/80 px-8 flex items-center justify-between flex-shrink-0 z-20">
+        <header className="h-16 bg-white/85 backdrop-blur-md sticky top-0 border-b border-slate-200/80 px-8 flex items-center justify-between flex-shrink-0 z-20">
           <div className="flex items-center gap-3">
             <h2 className="text-lg font-bold text-slate-900">
               {activeTab === 'home' && 'مركز المحادثة والبحث السريع'}
@@ -1281,7 +1431,30 @@ export default function CropsaDataCenterApp() {
                           <div
                             key={sub.id}
                             onClick={() => navigateToFolder(sub)}
-                            className="p-3.5 bg-slate-50/70 hover:bg-white border border-slate-200/80 hover:border-emerald-500 rounded-2xl shadow-2xs hover:shadow-md transition-all cursor-pointer flex items-center justify-between group"
+                            onDragOver={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setDragOverFolderId(sub.id);
+                            }}
+                            onDragLeave={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              if (dragOverFolderId === sub.id) setDragOverFolderId(null);
+                            }}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setDragOverFolderId(null);
+                              setIsDragOverWindow(false);
+                              if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+                                handleDirectDropToFolder(e.dataTransfer.files[0], sub);
+                              }
+                            }}
+                            className={`p-3.5 rounded-2xl transition-all cursor-pointer flex items-center justify-between group border ${
+                              dragOverFolderId === sub.id
+                                ? 'bg-emerald-50 border-emerald-500 ring-2 ring-emerald-400 scale-[1.02] shadow-md'
+                                : 'bg-slate-50/70 hover:bg-white border-slate-200/80 hover:border-emerald-500 shadow-2xs hover:shadow-md'
+                            }`}
                           >
                             <div className="flex items-center gap-3 min-w-0">
                               <div className="p-2.5 bg-emerald-50 text-emerald-700 rounded-xl border border-emerald-100 group-hover:bg-emerald-600 group-hover:text-white transition-colors">
@@ -1289,10 +1462,27 @@ export default function CropsaDataCenterApp() {
                               </div>
                               <div className="min-w-0">
                                 <p className="text-xs font-bold text-slate-900 truncate group-hover:text-emerald-700">{sub.name}</p>
-                                <p className="text-[10px] text-slate-400">{sub.department || 'عام'} • {sub.files_count || 0} ملف</p>
+                                <p className="text-[10px] text-slate-400">
+                                  {dragOverFolderId === sub.id ? 'أفلت الملف هنا للرفع الفوري!' : `${sub.department || 'عام'} • ${sub.files_count || 0} ملف`}
+                                </p>
                               </div>
                             </div>
-                            <ChevronLeft className="w-4 h-4 text-slate-400 group-hover:text-emerald-600 group-hover:-translate-x-1 transition-all" />
+                            <div className="flex items-center gap-1">
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setShareResult(null);
+                                  setShareMode('public');
+                                  setShareCustomPassword('');
+                                  setShareModalTarget({ type: 'folder', id: sub.id, name: sub.name });
+                                }}
+                                title="مشاركة المجلد"
+                                className="p-1.5 text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg transition-colors cursor-pointer"
+                              >
+                                <Share2 className="w-3.5 h-3.5" />
+                              </button>
+                              <ChevronLeft className="w-4 h-4 text-slate-400 group-hover:text-emerald-600 group-hover:-translate-x-1 transition-all" />
+                            </div>
                           </div>
                         ))}
                       </div>
@@ -1380,6 +1570,33 @@ export default function CropsaDataCenterApp() {
                                   <span title="مؤرشف سحابياً على Google Drive" className="text-emerald-600 p-1">
                                     <Cloud className="w-4 h-4" />
                                   </span>
+                                )}
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setShareResult(null);
+                                    setShareMode('public');
+                                    setShareCustomPassword('');
+                                    setShareModalTarget({ type: 'file', id: file.id, name: file.original_name });
+                                  }}
+                                  title="مشاركة الملف"
+                                  className="p-1 text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg transition-colors cursor-pointer"
+                                >
+                                  <Share2 className="w-3.5 h-3.5" />
+                                </button>
+                                {currentUser?.role === 'admin' && (
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setFilePermsTarget(file);
+                                      const cur = (file.allowed_user_ids || '*').trim();
+                                      setFileAllowedUsers(cur === '*' ? [] : cur.split(',').map((x: string) => parseInt(x.trim())).filter((n: number) => !isNaN(n)));
+                                    }}
+                                    title="تحديد من يشاهد الملف"
+                                    className="p-1 text-slate-400 hover:text-blue-700 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"
+                                  >
+                                    <Eye className="w-3.5 h-3.5" />
+                                  </button>
                                 )}
                                 {(currentUser?.role === 'admin' || userHasPerm('rename')) && (
                                   <button
@@ -2122,16 +2339,71 @@ export default function CropsaDataCenterApp() {
               </div>
             )}
 
+            {/* Upload Mode Switcher: File vs URL */}
+            <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setUploadMode('file')}
+                className={`py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${
+                  uploadMode === 'file' ? 'bg-white text-emerald-700 shadow-xs' : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                رفع ملف من الجهاز
+              </button>
+              <button
+                type="button"
+                onClick={() => setUploadMode('url')}
+                className={`py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${
+                  uploadMode === 'url' ? 'bg-white text-emerald-700 shadow-xs' : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                استيراد وتصنيف من رابط (URL)
+              </button>
+            </div>
+
             <form onSubmit={handleUploadSubmit} className="space-y-4">
-              <div className="space-y-1">
-                <label className="block text-xs font-semibold text-slate-700">الملف المراد أرشفته</label>
-                <input
-                  type="file"
-                  required
-                  onChange={(e) => setSelectedUploadFile(e.target.files ? e.target.files[0] : null)}
-                  className="w-full text-xs text-slate-500 file:ml-3 file:py-2.5 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-emerald-50 file:text-emerald-700 hover:file:bg-emerald-100 cursor-pointer border border-slate-200 rounded-xl p-2"
-                />
-              </div>
+              {uploadMode === 'file' ? (
+                <div className="space-y-1">
+                  <label className="block text-xs font-semibold text-slate-700">الملف المراد أرشفته (رفع سريع مع شريط التقدم)</label>
+                  <input
+                    type="file"
+                    required={uploadMode === 'file'}
+                    onChange={(e) => setSelectedUploadFile(e.target.files ? e.target.files[0] : null)}
+                    className="w-full text-xs text-slate-500 file:ml-3 file:py-2.5 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-emerald-50 file:text-emerald-700 hover:file:bg-emerald-100 cursor-pointer border border-slate-200 rounded-xl p-2"
+                  />
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  <label className="block text-xs font-semibold text-slate-700">رابط الملف أو الصورة أو المستند (URL)</label>
+                  <input
+                    type="url"
+                    required={uploadMode === 'url'}
+                    value={importUrl}
+                    onChange={(e) => setImportUrl(e.target.value)}
+                    placeholder="https://example.com/report.pdf أو رابط صورة"
+                    className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                  />
+                  <p className="text-[10px] text-slate-400">سيتم سحب المحتوى تلقائياً وتصنيفه (صورة / مستند / فيديو / قاعدة بيانات) وحفظه داخل المجلد</p>
+                </div>
+              )}
+
+              {/* Live Upload Progress Bar + Speed + ETA */}
+              {uploading && (
+                <div className="p-3.5 bg-emerald-50/70 border border-emerald-200 rounded-2xl space-y-2">
+                  <div className="flex items-center justify-between text-xs font-bold text-emerald-900">
+                    <span>جاري الرفع والأرشفة... {uploadProgress}%</span>
+                    <span className="text-[11px] font-mono text-emerald-700">
+                      {uploadSpeedText ? `${uploadSpeedText}` : ''} {uploadEtaText ? `• المتبقي: ${uploadEtaText}` : ''}
+                    </span>
+                  </div>
+                  <div className="w-full bg-emerald-100 h-2.5 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-600 transition-all duration-200 rounded-full"
+                      style={{ width: `${Math.max(uploadProgress, 8)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
 
               <div className="space-y-1">
                 <label className="block text-xs font-semibold text-slate-700">المجلد / القسم المخصص للرفع</label>
@@ -2186,11 +2458,11 @@ export default function CropsaDataCenterApp() {
                 </button>
                 <button
                   type="submit"
-                  disabled={uploading || !selectedUploadFile}
+                  disabled={uploading || (uploadMode === 'file' ? !selectedUploadFile : !importUrl.trim())}
                   className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs rounded-xl shadow-xs transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
                 >
                   {uploading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-                  <span>رفع وأرشفة الآن</span>
+                  <span>{uploadMode === 'url' ? 'استيراد وحفظ الآن' : 'رفع وأرشفة الآن'}</span>
                 </button>
               </div>
             </form>
@@ -2532,10 +2804,10 @@ export default function CropsaDataCenterApp() {
         </div>
       )}
       {selectedFileForPreview && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-2xl w-full p-6 space-y-5 animate-scale-up max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-4xl w-full p-6 space-y-5 animate-scale-up max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3 min-w-0">
                 <div className="p-2.5 bg-emerald-50 text-emerald-700 rounded-xl">
                   <FileText className="w-5 h-5" />
                 </div>
@@ -2546,13 +2818,46 @@ export default function CropsaDataCenterApp() {
               </div>
               <button
                 onClick={() => setSelectedFileForPreview(null)}
-                className="text-slate-400 hover:text-slate-700 p-1 rounded-lg"
+                className="text-slate-400 hover:text-slate-700 p-1 rounded-lg cursor-pointer"
               >
                 ✕
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 text-xs">
+            {/* Direct In-App Media / PDF / Image Viewer */}
+            {(() => {
+              const mime = selectedFileForPreview.mime_type || '';
+              const nameLower = (selectedFileForPreview.original_name || '').toLowerCase();
+              const viewUrl = `${API_BASE}/files/${selectedFileForPreview.id}/view?token=${encodeURIComponent(getToken() || '')}`;
+              const isImg = mime.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg)$/.test(nameLower);
+              const isVid = mime.startsWith('video/') || /\.(mp4|webm|mov)$/.test(nameLower);
+              const isPdf = mime.includes('pdf') || nameLower.endsWith('.pdf');
+
+              if (isImg) {
+                return (
+                  <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 flex justify-center">
+                    <img src={viewUrl} alt={selectedFileForPreview.original_name} className="max-h-[420px] rounded-xl object-contain" />
+                  </div>
+                );
+              }
+              if (isVid) {
+                return (
+                  <div className="bg-slate-900 rounded-2xl overflow-hidden">
+                    <video src={viewUrl} controls className="w-full max-h-[420px]" />
+                  </div>
+                );
+              }
+              if (isPdf) {
+                return (
+                  <div className="bg-slate-50 border border-slate-200 rounded-2xl overflow-hidden">
+                    <iframe src={viewUrl} className="w-full h-[420px] border-0" />
+                  </div>
+                );
+              }
+              return null;
+            })()}
+
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
               <div className="p-3 bg-slate-50 rounded-xl space-y-1">
                 <span className="text-slate-400 block text-[10px]">التصنيف</span>
                 <span className="font-semibold text-slate-800">{selectedFileForPreview.file_category}</span>
@@ -2562,13 +2867,15 @@ export default function CropsaDataCenterApp() {
                 <span className="font-semibold text-slate-800">{selectedFileForPreview.uploader_name || 'مسؤول'}</span>
               </div>
               <div className="p-3 bg-slate-50 rounded-xl space-y-1">
-                <span className="text-slate-400 block text-[10px]">SHA-256 Hash</span>
-                <span className="font-mono text-[10px] text-slate-700 truncate block">{selectedFileForPreview.hash_sha256}</span>
+                <span className="text-slate-400 block text-[10px]">من يشاهده</span>
+                <span className="font-semibold text-slate-800">
+                  {(!selectedFileForPreview.allowed_user_ids || selectedFileForPreview.allowed_user_ids === '*') ? 'كافة أعضاء المجلد' : 'أشخاص محددون'}
+                </span>
               </div>
               <div className="p-3 bg-slate-50 rounded-xl space-y-1">
                 <span className="text-slate-400 block text-[10px]">Google Drive</span>
                 <span className="font-semibold text-slate-800">
-                  {selectedFileForPreview.is_synced_gdrive ? 'متزامن بنجاح ✓' : 'محفوظ محلياً فقط'}
+                  {selectedFileForPreview.is_synced_gdrive ? 'متزامن بنجاح ✓' : 'محفوظ بالنظام'}
                 </span>
               </div>
             </div>
@@ -2577,25 +2884,37 @@ export default function CropsaDataCenterApp() {
             {selectedFileForPreview.extracted_text && (
               <div className="space-y-2">
                 <span className="text-xs font-bold text-slate-700 block">النص المستخرج والمفهرس بالذكاء الاصطناعي:</span>
-                <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl text-xs text-slate-700 font-mono max-h-48 overflow-y-auto whitespace-pre-wrap leading-relaxed">
+                <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl text-xs text-slate-700 font-mono max-h-40 overflow-y-auto whitespace-pre-wrap leading-relaxed">
                   {selectedFileForPreview.extracted_text}
                 </div>
               </div>
             )}
 
             {/* Download & Action Buttons */}
-            <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
-              {selectedFileForPreview.gdrive_link ? (
+            <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => {
+                    setShareResult(null);
+                    setShareMode('public');
+                    setShareCustomPassword('');
+                    setShareModalTarget({ type: 'file', id: selectedFileForPreview.id, name: selectedFileForPreview.original_name });
+                  }}
+                  className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span>مشاركة رابط</span>
+                </button>
                 <a
-                  href={selectedFileForPreview.gdrive_link}
+                  href={`${API_BASE}/files/${selectedFileForPreview.id}/view?token=${encodeURIComponent(getToken() || '')}`}
                   target="_blank"
                   rel="noreferrer"
                   className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
-                  <span>فتح على Google Drive</span>
+                  <span>فتح في تبويب مستقل</span>
                 </a>
-              ) : <div />}
+              </div>
 
               <div className="flex items-center gap-2">
                 <a
@@ -2607,6 +2926,181 @@ export default function CropsaDataCenterApp() {
                 </a>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* MODAL: SHARE FOLDER / FILE (PUBLIC / AUTH / AUTO-PASSWORD)     */}
+      {/* ============================================================== */}
+      {shareModalTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-md w-full p-6 space-y-5 animate-scale-up">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 bg-emerald-50 text-emerald-700 rounded-xl">
+                  <Share2 className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-bold text-slate-900 text-sm">مشاركة {shareModalTarget.type === 'folder' ? 'المجلد' : 'الملف'}</h3>
+                  <p className="text-[11px] text-slate-400 truncate max-w-[240px]">{shareModalTarget.name}</p>
+                </div>
+              </div>
+              <button onClick={() => setShareModalTarget(null)} className="text-slate-400 hover:text-slate-700 p-1 cursor-pointer">✕</button>
+            </div>
+
+            {!shareResult ? (
+              <form onSubmit={handleCreateShare} className="space-y-4">
+                <div className="space-y-2">
+                  <label className="block text-xs font-bold text-slate-800">اختر نوع الحماية للرابط:</label>
+                  <div className="space-y-2">
+                    {[
+                      { id: 'public', title: 'عام بدون تقييد (Public)', desc: 'أي شخص يفتح الرابط يمكنه المشاهدة والتحميل فوراً' },
+                      { id: 'auth', title: 'يتطلب تسجيل الدخول (Members Only)', desc: 'يفتح فقط لمن لديه حساب موظف ومسجل الدخول' },
+                      { id: 'password', title: 'محمي بكلمة مرور (Password)', desc: 'يتم إنشاء كلمة مرور تلقائياً (أو كتابة كلمة مرور خاصة)' },
+                    ].map((opt) => (
+                      <label
+                        key={opt.id}
+                        className={`flex items-start gap-3 p-3 rounded-2xl border cursor-pointer transition-all ${
+                          shareMode === opt.id ? 'bg-emerald-50/70 border-emerald-500' : 'bg-slate-50 border-slate-200 hover:bg-white'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="shareMode"
+                          checked={shareMode === opt.id}
+                          onChange={() => setShareMode(opt.id as any)}
+                          className="mt-1 text-emerald-600 focus:ring-emerald-500"
+                        />
+                        <div>
+                          <p className="text-xs font-bold text-slate-900">{opt.title}</p>
+                          <p className="text-[10px] text-slate-500">{opt.desc}</p>
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                {shareMode === 'password' && (
+                  <div className="space-y-1">
+                    <label className="block text-xs font-semibold text-slate-700">كلمة المرور (اتركها فارغة للإنشاء التلقائي)</label>
+                    <input
+                      type="text"
+                      value={shareCustomPassword}
+                      onChange={(e) => setShareCustomPassword(e.target.value)}
+                      placeholder="سيتم توليد كلمة مرور قوية تلقائياً..."
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+                    />
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                  <button type="button" onClick={() => setShareModalTarget(null)} className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer">
+                    إلغاء
+                  </button>
+                  <button type="submit" disabled={shareLoading} className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs cursor-pointer">
+                    {shareLoading ? 'جاري الإنشاء...' : 'إنشاء رابط المشاركة'}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="space-y-4">
+                <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl space-y-2 text-xs">
+                  <p className="font-bold text-emerald-900 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                    <span>تم إنشاء رابط المشاركة بنجاح!</span>
+                  </p>
+                  <div className="p-2.5 bg-white border border-emerald-200 rounded-xl font-mono text-[11px] text-slate-800 break-all">
+                    {shareResult.full_url}
+                  </div>
+                  {shareResult.generated_password && (
+                    <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 flex items-center justify-between">
+                      <span className="font-semibold">كلمة المرور:</span>
+                      <span className="font-mono font-bold text-sm">{shareResult.generated_password}</span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const txt = shareResult.generated_password
+                        ? `الرابط: ${shareResult.full_url}\nكلمة المرور: ${shareResult.generated_password}`
+                        : shareResult.full_url;
+                      copyToClipboard(txt, 'shareCopy');
+                    }}
+                    className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {copiedCmd === 'shareCopy' ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                    <span>{copiedCmd === 'shareCopy' ? 'تم النسخ!' : 'نسخ الرابط للمشاركة'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* MODAL: PER-FILE VISIBILITY (WHO CAN SEE THIS FILE)             */}
+      {/* ============================================================== */}
+      {filePermsTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-md w-full p-6 space-y-4 animate-scale-up">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 bg-blue-50 text-blue-700 rounded-xl">
+                  <Eye className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-bold text-slate-900 text-sm">تحديد من يشاهد الملف</h3>
+                  <p className="text-[11px] text-slate-400 truncate max-w-[240px]">{filePermsTarget.original_name}</p>
+                </div>
+              </div>
+              <button onClick={() => setFilePermsTarget(null)} className="text-slate-400 hover:text-slate-700 p-1 cursor-pointer">✕</button>
+            </div>
+
+            <form onSubmit={handleSaveFilePerms} className="space-y-4">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-700">اختر الموظفين المسموح لهم برؤية هذا الملف:</span>
+                <button
+                  type="button"
+                  onClick={() => setFileAllowedUsers([])}
+                  className="text-emerald-600 font-bold hover:underline cursor-pointer"
+                >
+                  السماح للكل (*)
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-400">إذا لم تحدد أحداً، سيظهر الملف لجميع الموظفين المصرح لهم بدخول المجلد.</p>
+
+              <div className="max-h-48 overflow-y-auto space-y-1.5 p-3 bg-slate-50 border border-slate-200 rounded-xl">
+                {usersList.filter((u: any) => u.role !== 'admin').map((u: any) => (
+                  <label key={u.id} className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={fileAllowedUsers.includes(u.id)}
+                      onChange={(e) => {
+                        if (e.target.checked) setFileAllowedUsers([...fileAllowedUsers, u.id]);
+                        else setFileAllowedUsers(fileAllowedUsers.filter(id => id !== u.id));
+                      }}
+                      className="rounded text-emerald-600 focus:ring-emerald-500 w-3.5 h-3.5"
+                    />
+                    <span className="font-semibold">{u.full_name || u.username}</span>
+                    <span className="text-[10px] text-slate-400">({u.username})</span>
+                  </label>
+                ))}
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button type="button" onClick={() => setFilePermsTarget(null)} className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer">
+                  إلغاء
+                </button>
+                <button type="submit" className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl cursor-pointer">
+                  حفظ الصلاحيات
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

@@ -80,6 +80,7 @@ class ArchivedFile(Base):
     
     # Ownership & RBAC
     uploader_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    allowed_user_ids = Column(String(500), default="*") # "*" for all, or comma-separated "2,5"
     uploader = relationship("User", back_populates="files")
     
     # Google Drive Sync
@@ -135,4 +136,17 @@ class BackupJob(Base):
     error_message = Column(Text, nullable=True)
     is_synced_gdrive = Column(Boolean, default=False)
     created_at = Column(DateTime, default=utcnow, index=True)
+
+class ShareLink(Base):
+    __tablename__ = "share_links"
+
+    id = Column(Integer, primary_key=True, index=True)
+    token = Column(String(64), unique=True, index=True, nullable=False)
+    target_type = Column(String(20), nullable=False) # "folder" or "file"
+    target_id = Column(Integer, nullable=False)
+    share_mode = Column(String(20), default="public", nullable=False) # "public", "auth", "password"
+    password_hash = Column(String(255), nullable=True)
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=False)
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=utcnow)
     finished_at = Column(DateTime, nullable=True)
