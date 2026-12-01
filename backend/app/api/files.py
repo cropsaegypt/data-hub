@@ -10,6 +10,7 @@ from app.schemas.file import FileOut, FileUploadResponse
 from app.services.storage_service import StorageService
 from app.services.parser_service import ParserService
 from app.services.gdrive_service import GDriveService
+from app.services.firebase_service import FirebaseService
 from app.services.audit_service import AuditService
 from app.api.deps import get_current_user, require_uploader_or_admin, get_user_allowed_folder_ids
 
@@ -138,6 +139,17 @@ async def upload_file(
 
     file_out = FileOut.model_validate(db_file)
     file_out.uploader_name = current_user.full_name or current_user.username
+
+    FirebaseService.sync_doc("files", db_file.id, {
+        "id": db_file.id,
+        "original_name": db_file.original_name,
+        "file_category": db_file.file_category,
+        "file_size": db_file.file_size,
+        "folder_id": db_file.folder_id,
+        "is_synced_gdrive": db_file.is_synced_gdrive,
+        "gdrive_link": db_file.gdrive_link,
+        "created_at": db_file.created_at.isoformat() if db_file.created_at else None
+    })
 
     return {
         "message": "تم رفع وأرشفة الملف بنجاح",
@@ -295,6 +307,7 @@ def rename_file(
     f.original_name = new_name.strip()
     db.commit()
     db.refresh(f)
+    FirebaseService.sync_doc("files", f.id, {"original_name": f.original_name})
 
     AuditService.log(
         db=db,
@@ -325,6 +338,7 @@ def delete_file(
 
     f.is_deleted = True
     db.commit()
+    FirebaseService.delete_doc("files", f.id)
 
     AuditService.log(
         db=db,

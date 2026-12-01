@@ -34,6 +34,10 @@ class Settings:
     GDRIVE_CREDENTIALS_FILE: str = os.getenv("GDRIVE_CREDENTIALS_FILE", str(BASE_DIR / "gdrive_credentials.json"))
     GDRIVE_BACKUP_FOLDER_NAME: str = os.getenv("GDRIVE_BACKUP_FOLDER_NAME", "Cropsa_Data_Center_Vault")
 
+    # Firebase Firestore Integration
+    FIREBASE_CREDENTIALS_FILE: str = os.getenv("FIREBASE_CREDENTIALS_FILE", str(BASE_DIR / "firebase_credentials.json"))
+    FIREBASE_CREDENTIALS_JSON: str = os.getenv("FIREBASE_CREDENTIALS_JSON", "")
+
 settings = Settings()
 settings.STORAGE_DIR.mkdir(parents=True, exist_ok=True)
 settings.BACKUP_DIR.mkdir(parents=True, exist_ok=True)

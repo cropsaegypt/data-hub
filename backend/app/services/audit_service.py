@@ -3,6 +3,7 @@ from typing import Optional, Any
 from sqlalchemy.orm import Session
 from fastapi import Request
 from app.database.models import AuditLog, User
+from app.services.firebase_service import FirebaseService
 
 class AuditService:
     @staticmethod
@@ -43,4 +44,15 @@ class AuditService:
         db.add(entry)
         db.commit()
         db.refresh(entry)
+        FirebaseService.sync_doc("audit_logs", entry.id, {
+            "id": entry.id,
+            "user_id": entry.user_id,
+            "username": entry.username,
+            "action": entry.action,
+            "target_type": entry.target_type,
+            "target_id": entry.target_id,
+            "target_name": entry.target_name,
+            "details_json": entry.details_json,
+            "timestamp": entry.timestamp.isoformat() if entry.timestamp else None
+        })
         return entry

@@ -75,16 +75,17 @@ def get_dashboard_summary(
 ):
     from app.database.models import ArchivedFile, BackupJob, Folder
     from app.services.gdrive_service import GDriveService
+    from app.services.firebase_service import FirebaseService
 
     total_files = db.query(ArchivedFile).filter(ArchivedFile.is_deleted == False).count()
-    total_size = db.query(func.sum(ArchivedFile.file_size_bytes)).filter(ArchivedFile.is_deleted == False).scalar() or 0
+    total_size = db.query(func.sum(ArchivedFile.file_size)).filter(ArchivedFile.is_deleted == False).scalar() or 0
     total_backups = db.query(BackupJob).count()
     total_users = db.query(User).filter(User.is_active == True).count()
     total_folders = db.query(Folder).filter(Folder.is_deleted == False).count()
 
     # Category breakdown
     cat_counts = (
-        db.query(ArchivedFile.file_category, func.count(ArchivedFile.id), func.sum(ArchivedFile.file_size_bytes))
+        db.query(ArchivedFile.file_category, func.count(ArchivedFile.id), func.sum(ArchivedFile.file_size))
         .filter(ArchivedFile.is_deleted == False)
         .group_by(ArchivedFile.file_category)
         .all()
@@ -123,6 +124,7 @@ def get_dashboard_summary(
         },
         "categories": categories,
         "gdrive_status": gdrive_status,
+        "firebase_connected": FirebaseService.is_connected(),
         "recent_activity": [
             {
                 "id": log.id,

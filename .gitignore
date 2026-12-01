@@ -5,6 +5,8 @@
 *.json.key
 *credentials*.json
 gdrive_credentials.json
+firebase_credentials.json
+*-firebase-adminsdk-*.json
 whatsapp-bot-*.json
 
 # Databases & Local Storage
