@@ -14,6 +14,32 @@ class GDriveService:
 
     @classmethod
     def get_service(cls):
+        # 0. Priority: Personal OAuth2 Token (gdrive_token.json or GDRIVE_TOKEN_JSON env var)
+        token_json_env = os.getenv("GDRIVE_TOKEN_JSON", "")
+        token_path = Path(settings.GDRIVE_CREDENTIALS_FILE).parent / "gdrive_token.json"
+        if token_json_env or token_path.exists():
+            try:
+                from google.oauth2.credentials import Credentials
+                from google.auth.transport.requests import Request
+                from googleapiclient.discovery import build
+
+                if token_json_env:
+                    creds = Credentials.from_authorized_user_info(json.loads(token_json_env), SCOPES)
+                else:
+                    creds = Credentials.from_authorized_user_file(str(token_path), SCOPES)
+
+                if creds and creds.expired and creds.refresh_token:
+                    creds.refresh(Request())
+                    if token_path.parent.exists() and not token_json_env:
+                        token_path.write_text(creds.to_json(), encoding="utf-8")
+
+                if creds and creds.valid:
+                    cls._service = build('drive', 'v3', credentials=creds)
+                    cls._configured = True
+                    return cls._service
+            except Exception as e_oauth:
+                print(f"[GDriveService] OAuth token warning: {e_oauth}")
+
         if cls._service:
             return cls._service
 
@@ -60,7 +86,8 @@ class GDriveService:
 
     @classmethod
     def is_live_api(cls) -> bool:
-        return (bool(settings.GDRIVE_CREDENTIALS_JSON) or Path(settings.GDRIVE_CREDENTIALS_FILE).exists()) and (cls.get_service() is not None)
+        token_path = Path(settings.GDRIVE_CREDENTIALS_FILE).parent / "gdrive_token.json"
+        return (bool(os.getenv("GDRIVE_TOKEN_JSON", "")) or token_path.exists() or bool(settings.GDRIVE_CREDENTIALS_JSON) or Path(settings.GDRIVE_CREDENTIALS_FILE).exists()) and (cls.get_service() is not None)
 
     @classmethod
     def is_configured(cls) -> bool:
