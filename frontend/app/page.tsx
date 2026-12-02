@@ -150,7 +150,7 @@ export default function CropsaDataCenterApp() {
 
   // Share Modal State (Public / Auth / Password)
   const [shareModalTarget, setShareModalTarget] = useState<{ type: 'folder' | 'file'; id: number; name: string } | null>(null);
-  const [shareMode, setShareMode] = useState<'public' | 'auth' | 'password'>('public');
+  const [shareMode, setShareMode] = useState<'public' | 'auth' | 'password' | 'upload_only'>('public');
   const [shareCustomPassword, setShareCustomPassword] = useState('');
   const [shareResult, setShareResult] = useState<any | null>(null);
   const [shareLoading, setShareLoading] = useState(false);
@@ -1340,16 +1340,17 @@ export default function CropsaDataCenterApp() {
           {/* TAB 2: DRIVE & FOLDERS EXPLORER                                */}
           {/* ============================================================== */}
           {activeTab === 'drive' && (
-            <div className="space-y-6">
+            <div className="space-y-5">
               
-              {/* Navigation & Breadcrumbs Bar */}
-              <div className="flex items-center justify-between bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs">
+              {/* MediaFire-Style Cloud Action Bar & Breadcrumbs */}
+              <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 flex flex-wrap items-center justify-between gap-4">
                 <div className="flex items-center gap-2 text-sm text-slate-600 flex-wrap">
                   <button
                     onClick={() => navigateToFolder(null)}
-                    className="font-semibold text-emerald-700 hover:underline cursor-pointer"
+                    className="font-bold text-emerald-700 hover:text-emerald-800 flex items-center gap-1.5 cursor-pointer"
                   >
-                    الرئيسية
+                    <Cloud className="w-4 h-4" />
+                    <span>مساحة التخزين السحابية</span>
                   </button>
                   {breadcrumbs.map((bc, idx) => (
                     <React.Fragment key={bc.id}>
@@ -1366,17 +1367,47 @@ export default function CropsaDataCenterApp() {
                   ))}
                 </div>
 
-                {/* View Mode & Filter Controls */}
-                <div className="flex items-center gap-2">
+                {/* Quick Cloud Actions + View Mode */}
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  {currentFolderId && (
+                    <button
+                      onClick={() => {
+                        setShareResult(null);
+                        setShareMode('upload_only');
+                        setShareCustomPassword('');
+                        setShareModalTarget({ type: 'folder', id: currentFolderId, name: currentFolderName });
+                      }}
+                      className="px-3.5 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200/80 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                      <span>مشاركة / رابط رفع خارجي</span>
+                    </button>
+                  )}
+
+                  {(currentUser?.role === 'admin' || userHasPerm('upload')) && (
+                    <button
+                      onClick={() => {
+                        setUploadTargetFolderId(currentFolderId ? String(currentFolderId) : '');
+                        setShowUploadModal(true);
+                      }}
+                      className="px-4 py-2 bg-gradient-to-l from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white rounded-xl text-xs font-bold shadow-xs flex items-center gap-1.5 transition-all cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>رفع أو استيراد ملف</span>
+                    </button>
+                  )}
+
                   <div className="flex items-center bg-slate-100 p-1 rounded-xl">
                     <button
                       onClick={() => setViewMode('grid')}
+                      title="عرض شبكي (MediaFire Grid)"
                       className={`p-1.5 rounded-lg cursor-pointer ${viewMode === 'grid' ? 'bg-white shadow-xs text-emerald-700' : 'text-slate-500'}`}
                     >
                       <Grid className="w-4 h-4" />
                     </button>
                     <button
                       onClick={() => setViewMode('list')}
+                      title="عرض قائمة (List View)"
                       className={`p-1.5 rounded-lg cursor-pointer ${viewMode === 'list' ? 'bg-white shadow-xs text-emerald-700' : 'text-slate-500'}`}
                     >
                       <ListIcon className="w-4 h-4" />
@@ -1384,6 +1415,54 @@ export default function CropsaDataCenterApp() {
                   </div>
                 </div>
               </div>
+
+              {/* MediaFire-Style Inline Quick Drag & Drop Strip */}
+              {(currentUser?.role === 'admin' || userHasPerm('upload')) && (
+                <label
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (e.dataTransfer?.files?.[0]) {
+                      if (currentFolderId) {
+                        handleDirectDropToFolder(e.dataTransfer.files[0], { id: currentFolderId, name: currentFolderName });
+                      } else {
+                        setSelectedUploadFile(e.dataTransfer.files[0]);
+                        setShowUploadModal(true);
+                      }
+                    }
+                  }}
+                  className="block bg-gradient-to-l from-emerald-50/80 via-white to-blue-50/50 border-2 border-dashed border-emerald-300/80 hover:border-emerald-500 rounded-2xl px-6 py-4 cursor-pointer transition-all group"
+                >
+                  <input
+                    type="file"
+                    className="hidden"
+                    onChange={(e) => {
+                      if (e.target.files?.[0]) {
+                        if (currentFolderId) {
+                          handleDirectDropToFolder(e.target.files[0], { id: currentFolderId, name: currentFolderName });
+                        } else {
+                          setSelectedUploadFile(e.target.files[0]);
+                          setShowUploadModal(true);
+                        }
+                      }
+                    }}
+                  />
+                  <div className="flex items-center justify-between gap-4 flex-wrap">
+                    <div className="flex items-center gap-3.5">
+                      <div className="p-2.5 bg-emerald-600 text-white rounded-xl shadow-xs group-hover:scale-105 transition-transform">
+                        <Upload className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <p className="text-xs font-extrabold text-slate-900">اسحب وأفلت الملفات هنا للرفع السريع (أو اسحبها فوق أي مجلد بالأسفل)</p>
+                        <p className="text-[11px] text-slate-500 mt-0.5">يتم الحفظ تلقائياً في مساحتك السحابية و Google Drive</p>
+                      </div>
+                    </div>
+                    <span className="text-xs font-bold text-emerald-700 bg-white border border-emerald-200 px-3 py-1.5 rounded-xl shadow-2xs">
+                      + اختر ملفاً من جهازك
+                    </span>
+                  </div>
+                </label>
+              )}
 
               {/* ============================================================== */}
               {/* 1. FOLDERS SECTION - ALWAYS DISPLAYED AT THE TOP               */}
@@ -1491,14 +1570,13 @@ export default function CropsaDataCenterApp() {
                 );
               })()}
 
-              {/* Sub-classification Filter Pills */}
+              {/* Sub-classification Filter Pills (Documents, Media, Archives only - NO SQL) */}
               <div className="flex items-center gap-2 overflow-x-auto pb-1">
                 {[
-                  { id: 'all', label: 'كافة التصنيفات', icon: Layers },
+                  { id: 'all', label: 'كافة الملفات', icon: Layers },
                   { id: 'document', label: 'المستندات والتقارير', icon: FileText },
-                  { id: 'media', label: 'الصور والوسائط', icon: ImageIcon },
-                  { id: 'database_dump', label: 'قواعد البيانات SQL', icon: Database },
-                  { id: 'other', label: 'الأرشيف العام', icon: FileArchive },
+                  { id: 'media', label: 'الصور والفيديوهات', icon: ImageIcon },
+                  { id: 'other', label: 'الملفات المضغوطة والأرشيف', icon: FileArchive },
                 ].map((cat) => {
                   const IconComp = cat.icon;
                   const isActive = fileFilterCategory === cat.id;
@@ -2426,12 +2504,10 @@ export default function CropsaDataCenterApp() {
                   onChange={(e) => setUploadCategory(e.target.value)}
                   className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-1 focus:ring-emerald-500 font-medium"
                 >
-                  <option value="auto">كشف تلقائي بالذكاء الاصطناعي (مستحسن)</option>
+                  <option value="auto">كشف تلقائي ذكي (مستحسن)</option>
                   <option value="document">مستند / تقرير (PDF, Word, Excel)</option>
-                  <option value="media">صور ووسائط وفيديوهات</option>
-                  <option value="database_dump">قاعدة بيانات (SQL, SQLite, DB)</option>
-                  <option value="antigravity_project">مشروع أنتيجرافتي</option>
-                  <option value="other">أرشيف مضغوط عام</option>
+                  <option value="media">صور وفيديوهات ووسائط</option>
+                  <option value="other">ملف مضغوط أو أرشيف عام</option>
                 </select>
               </div>
 
@@ -2955,6 +3031,7 @@ export default function CropsaDataCenterApp() {
                   <label className="block text-xs font-bold text-slate-800">اختر نوع الحماية للرابط:</label>
                   <div className="space-y-2">
                     {[
+                      ...(shareModalTarget.type === 'folder' ? [{ id: 'upload_only', title: 'رابط رفع خارجي فقط (Upload-Only / File Drop)', desc: 'الشخص يفتح الرابط ليرفع ملفات داخل هذا المجلد فقط دون رؤية أي ملفات أو تفاصيل المنصة' }] : []),
                       { id: 'public', title: 'عام بدون تقييد (Public)', desc: 'أي شخص يفتح الرابط يمكنه المشاهدة والتحميل فوراً' },
                       { id: 'auth', title: 'يتطلب تسجيل الدخول (Members Only)', desc: 'يفتح فقط لمن لديه حساب موظف ومسجل الدخول' },
                       { id: 'password', title: 'محمي بكلمة مرور (Password)', desc: 'يتم إنشاء كلمة مرور تلقائياً (أو كتابة كلمة مرور خاصة)' },

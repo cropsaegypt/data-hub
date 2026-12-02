@@ -4,7 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { useParams } from 'next/navigation';
 import {
   Lock, Folder as FolderIcon, FileText, Download, Eye, ShieldCheck,
-  RefreshCw, Key, AlertCircle, HardDrive, ExternalLink
+  RefreshCw, Key, AlertCircle, HardDrive, ExternalLink, Upload, CheckCircle2
 } from 'lucide-react';
 import { CropsaLogo } from '../../../components/CropsaLogo';
 import { API_BASE, getToken, setToken, setCurrentUser } from '../../../lib/api';
@@ -20,6 +20,63 @@ export default function SharedViewPage() {
   const [loginUser, setLoginUser] = useState('');
   const [loginPass, setLoginPass] = useState('');
   const [previewFile, setPreviewFile] = useState<any>(null);
+
+  // External Upload-Only State
+  const [extFile, setExtFile] = useState<File | null>(null);
+  const [extUploading, setExtUploading] = useState(false);
+  const [extProgress, setExtProgress] = useState(0);
+  const [extSpeed, setExtSpeed] = useState('');
+  const [extEta, setExtEta] = useState('');
+  const [extSuccess, setExtSuccess] = useState('');
+  const [extError, setExtError] = useState('');
+
+  const handleExternalUpload = (file: File) => {
+    setExtUploading(true);
+    setExtProgress(0);
+    setExtSpeed('');
+    setExtEta('');
+    setExtSuccess('');
+    setExtError('');
+
+    const fd = new FormData();
+    fd.append('file', file);
+    const xhr = new XMLHttpRequest();
+    const startTime = Date.now();
+    xhr.open('POST', `${API_BASE}/share/${token}/upload`);
+
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable) {
+        setExtProgress(Math.round((ev.loaded / ev.total) * 100));
+        const elapsed = Math.max((Date.now() - startTime) / 1000, 0.1);
+        const bps = ev.loaded / elapsed;
+        const mbps = bps / (1024 * 1024);
+        setExtSpeed(mbps >= 1 ? `${mbps.toFixed(1)} MB/s` : `${(bps / 1024).toFixed(0)} KB/s`);
+        const eta = Math.ceil((ev.total - ev.loaded) / Math.max(bps, 1));
+        setExtEta(eta > 60 ? `${Math.ceil(eta / 60)} دقيقة` : `${eta} ثانية`);
+      }
+    };
+
+    xhr.onload = () => {
+      setExtUploading(false);
+      if (xhr.status >= 200 && xhr.status < 300) {
+        setExtProgress(100);
+        setExtSuccess(`تم إرسال "${file.name}" وحفظه بنجاح!`);
+        setExtFile(null);
+      } else {
+        try {
+          const j = JSON.parse(xhr.responseText);
+          setExtError(j.detail || 'فشل رفع الملف');
+        } catch {
+          setExtError('تعذر رفع الملف');
+        }
+      }
+    };
+    xhr.onerror = () => {
+      setExtUploading(false);
+      setExtError('تعذر الاتصال بالخادم');
+    };
+    xhr.send(fd);
+  };
 
   const fetchShared = async (pwd?: string) => {
     setLoading(true);
@@ -84,6 +141,78 @@ export default function SharedViewPage() {
     const jwt = getToken() ? `&auth_token=${encodeURIComponent(getToken()!)}` : '';
     return `${API_BASE}/share/${token}/file/${fileId}?inline=${inline}${pwd}${jwt}`;
   };
+
+  if (!loading && data?.share_mode === 'upload_only') {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6 text-slate-800" dir="rtl">
+        <div className="max-w-lg w-full bg-white rounded-3xl border border-slate-200 shadow-xl p-8 space-y-6">
+          <div className="text-center space-y-2">
+            <div className="w-14 h-14 bg-emerald-50 text-emerald-600 rounded-2xl flex items-center justify-center mx-auto border border-emerald-100">
+              <Upload className="w-7 h-7" />
+            </div>
+            <h1 className="text-xl font-extrabold text-slate-900">إرسال ملف إلى: {data.folder?.name}</h1>
+            <p className="text-xs text-slate-500">هذه الصفحة مخصصة لاستلام الملفات فقط — اسحب الملف أو اختره من جهازك</p>
+          </div>
+
+          {extSuccess && (
+            <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl text-emerald-800 text-xs font-bold flex items-center gap-2">
+              <CheckCircle2 className="w-5 h-5 text-emerald-600 flex-shrink-0" />
+              <span>{extSuccess}</span>
+            </div>
+          )}
+
+          {extError && (
+            <div className="p-4 bg-rose-50 border border-rose-200 rounded-2xl text-rose-800 text-xs font-bold flex items-center gap-2">
+              <AlertCircle className="w-5 h-5 text-rose-600 flex-shrink-0" />
+              <span>{extError}</span>
+            </div>
+          )}
+
+          <label
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault();
+              if (e.dataTransfer?.files?.[0]) {
+                setExtFile(e.dataTransfer.files[0]);
+                handleExternalUpload(e.dataTransfer.files[0]);
+              }
+            }}
+            className="block border-2 border-dashed border-slate-300 hover:border-emerald-500 bg-slate-50/70 hover:bg-emerald-50/30 rounded-2xl p-10 text-center cursor-pointer transition-all space-y-3"
+          >
+            <input
+              type="file"
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.[0]) {
+                  setExtFile(e.target.files[0]);
+                  handleExternalUpload(e.target.files[0]);
+                }
+              }}
+            />
+            <FolderIcon className="w-10 h-10 text-emerald-600 mx-auto" />
+            <p className="text-sm font-bold text-slate-800">
+              {extFile ? extFile.name : 'اسحب الملف وأفلته هنا أو اضغط للاختيار'}
+            </p>
+            <p className="text-[11px] text-slate-400">يدعم كافة الصور والمستندات والملفات المضغوطة</p>
+          </label>
+
+          {extUploading && (
+            <div className="p-4 bg-emerald-50/70 border border-emerald-200 rounded-2xl space-y-2">
+              <div className="flex items-center justify-between text-xs font-bold text-emerald-900">
+                <span>جاري الرفع... {extProgress}%</span>
+                <span className="font-mono text-[11px] text-emerald-700">
+                  {extSpeed} {extEta ? `• المتبقي: ${extEta}` : ''}
+                </span>
+              </div>
+              <div className="w-full bg-emerald-100 h-2.5 rounded-full overflow-hidden">
+                <div className="h-full bg-emerald-600 transition-all duration-200 rounded-full" style={{ width: `${Math.max(extProgress, 8)}%` }} />
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-50 via-white to-emerald-50/40 text-slate-800 p-6 md:p-10" dir="rtl">

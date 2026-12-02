@@ -2,7 +2,7 @@ import secrets
 import string
 from pathlib import Path
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile, File
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -11,6 +11,11 @@ from app.database.session import get_db
 from app.database.models import ShareLink, Folder, ArchivedFile, User
 from app.core.security import get_password_hash, verify_password, decode_access_token
 from app.api.deps import get_current_user
+from app.services.storage_service import StorageService
+from app.services.parser_service import ParserService
+from app.services.gdrive_service import GDriveService
+from app.services.firebase_service import FirebaseService
+from app.services.audit_service import AuditService
 
 router = APIRouter(prefix="/share", tags=["مشاركة الملفات والمجلدات"])
 
@@ -30,8 +35,10 @@ def create_share_link(
 ):
     if req.target_type not in ("folder", "file"):
         raise HTTPException(status_code=400, detail="نوع المشاركة يجب أن يكون folder أو file")
-    if req.share_mode not in ("public", "auth", "password"):
+    if req.share_mode not in ("public", "auth", "password", "upload_only"):
         raise HTTPException(status_code=400, detail="نوع الحماية غير صالح")
+    if req.share_mode == "upload_only" and req.target_type != "folder":
+        raise HTTPException(status_code=400, detail="رابط الرفع الخارجي متاح للمجلدات فقط")
 
     if req.target_type == "folder":
         target = db.query(Folder).filter(Folder.id == req.target_id, Folder.is_deleted == False).first()
@@ -116,6 +123,15 @@ def resolve_share_link(
         folder = db.query(Folder).filter(Folder.id == link.target_id, Folder.is_deleted == False).first()
         if not folder:
             raise HTTPException(status_code=404, detail="المجلد غير موجود")
+        if link.share_mode == "upload_only":
+            return {
+                "locked": False,
+                "share_mode": "upload_only",
+                "target_type": "folder",
+                "folder": {
+                    "name": folder.name
+                }
+            }
         files = db.query(ArchivedFile).filter(
             ArchivedFile.folder_id == folder.id,
             ArchivedFile.is_deleted == False
@@ -170,6 +186,8 @@ def access_shared_file(
     db: Session = Depends(get_db)
 ):
     link = db.query(ShareLink).filter(ShareLink.token == token, ShareLink.is_active == True).first()
+    if not link or link.share_mode == "upload_only":
+        raise HTTPException(status_code=403, detail="غير مصرح بعرض الملفات عبر رابط الرفع الخارجي")
     _verify_share_access(link, request, password)
 
     f = db.query(ArchivedFile).filter(ArchivedFile.id == file_id, ArchivedFile.is_deleted == False).first()
@@ -191,3 +209,77 @@ def access_shared_file(
         media_type=f.mime_type or "application/octet-stream",
         headers={"Content-Disposition": f'{disp}; filename="{f.original_name}"'}
     )
+
+
+@router.post("/{token}/upload")
+async def upload_via_share_link(
+    token: str,
+    request: Request,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db)
+):
+    """رفع ملف مباشر عبر رابط رفع خارجي فقط (بدون عرض أي ملفات أو تفاصيل أخرى)"""
+    link = db.query(ShareLink).filter(ShareLink.token == token, ShareLink.is_active == True).first()
+    if not link or link.share_mode != "upload_only" or link.target_type != "folder":
+        raise HTTPException(status_code=403, detail="هذا الرابط غير مخصص للرفع الخارجي")
+
+    folder = db.query(Folder).filter(Folder.id == link.target_id, Folder.is_deleted == False).first()
+    if not folder:
+        raise HTTPException(status_code=404, detail="المجلد غير موجود")
+
+    original_name = file.filename or "uploaded_file"
+    saved_path, file_hash, file_size, mime = await StorageService.save_upload(file)
+    detected_cat = StorageService.detect_category(original_name, mime)
+    extracted_text = ParserService.extract_text(saved_path, mime)
+
+    db_file = ArchivedFile(
+        filename=saved_path.name,
+        original_name=original_name,
+        file_path=str(saved_path),
+        file_size=file_size,
+        mime_type=mime,
+        file_category=detected_cat,
+        hash_sha256=file_hash,
+        folder_id=folder.id,
+        extracted_text=extracted_text,
+        tags="external-upload",
+        uploader_id=link.created_by
+    )
+    db.add(db_file)
+    db.commit()
+    db.refresh(db_file)
+
+    try:
+        if GDriveService.is_configured():
+            upload_res = GDriveService.upload_file(saved_path, original_name)
+            if upload_res.get("success"):
+                db_file.is_synced_gdrive = True
+                db_file.gdrive_file_id = upload_res.get("file_id")
+                db_file.gdrive_link = upload_res.get("web_view_link")
+                db.commit()
+    except Exception:
+        pass
+
+    FirebaseService.sync_doc("files", db_file.id, {
+        "id": db_file.id,
+        "original_name": db_file.original_name,
+        "file_category": db_file.file_category,
+        "file_size": db_file.file_size,
+        "folder_id": db_file.folder_id,
+        "is_synced_gdrive": db_file.is_synced_gdrive,
+        "gdrive_link": db_file.gdrive_link,
+        "created_at": db_file.created_at.isoformat() if db_file.created_at else None
+    })
+
+    AuditService.log(
+        db=db,
+        action="external_share_upload",
+        username="external_guest",
+        target_type="file",
+        target_id=str(db_file.id),
+        target_name=original_name,
+        details={"folder_id": folder.id, "folder_name": folder.name, "share_token": token},
+        request=request
+    )
+
+    return {"message": "تم رفع الملف بنجاح", "filename": original_name}
