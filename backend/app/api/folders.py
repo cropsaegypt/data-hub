@@ -20,9 +20,9 @@ def list_folders(
 ):
     query = db.query(Folder).filter(Folder.is_deleted == False)
 
-    # Hide Antigravity folders from non-admin users
-    if current_user.role != UserRole.ADMIN.value:
-        query = query.filter(~Folder.name.ilike('%Antigravity%'))
+    # Keep normal folders strictly for user/business folders (Antigravity lives under Databases & Backups tab)
+    if not department or "antigravity" not in department.lower():
+        query = query.filter(~Folder.name.ilike('%Antigravity%'), (Folder.department == None) | (~Folder.department.ilike('%Antigravity%')))
 
     allowed_ids = get_user_allowed_folder_ids(current_user, db)
     if allowed_ids is not None:

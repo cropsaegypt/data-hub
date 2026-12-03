@@ -172,6 +172,8 @@ export default function CropsaDataCenterApp() {
   const [backupJobs, setBackupJobs] = useState<any[]>([]);
   const [dbBackupLoading, setDbBackupLoading] = useState(false);
   const [dbBackupResult, setDbBackupResult] = useState<any | null>(null);
+  const [agyFolders, setAgyFolders] = useState<any[]>([]);
+  const [selectedAgyFolderId, setSelectedAgyFolderId] = useState<number | null>(null);
 
   // Sync Hub State
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
@@ -287,8 +289,16 @@ export default function CropsaDataCenterApp() {
 
   const fetchProjects = async () => {
     try {
-      const data = await apiRequest<any>('/backup/projects');
+      const [data, agyData] = await Promise.all([
+        apiRequest<any>('/backup/projects'),
+        apiRequest<any>('/backup/antigravity-folders').catch(() => ({ folders: [] }))
+      ]);
       setProjects(data?.projects || []);
+      const agyList = agyData?.folders || [];
+      setAgyFolders(agyList);
+      if (agyList.length > 0 && selectedAgyFolderId === null) {
+        setSelectedAgyFolderId(agyList[0].id);
+      }
     } catch (err) {
       console.error("Failed to load projects:", err);
     }
@@ -941,7 +951,7 @@ export default function CropsaDataCenterApp() {
               {!sidebarCollapsed && libraryMenuOpen && (
                 <div className="pr-3 mr-3 border-r-2 border-emerald-100 space-y-1 pt-1">
                   <div className="flex items-center justify-between px-2 py-1 text-[10px] font-bold text-slate-400">
-                    <span>المجلدات ({folders.filter((f: any) => currentUser?.role === 'admin' || !f.name.toLowerCase().includes('antigravity')).length})</span>
+                    <span>المجلدات ({folders.filter((f: any) => !f.name.toLowerCase().includes('antigravity')).length})</span>
                     {(currentUser.role === 'admin' || userHasPerm('upload')) && (
                       <button
                         onClick={() => setShowNewFolderModal(true)}
@@ -953,10 +963,10 @@ export default function CropsaDataCenterApp() {
                     )}
                   </div>
 
-                  {folders.filter((f: any) => currentUser?.role === 'admin' || !f.name.toLowerCase().includes('antigravity')).map((f: any) => {
+                  {folders.filter((f: any) => !f.name.toLowerCase().includes('antigravity')).map((f: any) => {
                     const isExpanded = !!expandedFolders[f.id];
                     const isSelected = activeTab === 'drive' && currentFolderId === f.id;
-                    const subList = allFlatFolders.filter(sf => sf.parent_id === f.id && (currentUser?.role === 'admin' || !sf.name.toLowerCase().includes('antigravity')));
+                    const subList = allFlatFolders.filter(sf => sf.parent_id === f.id && !sf.name.toLowerCase().includes('antigravity'));
 
                     return (
                       <div key={f.id} className="space-y-0.5">
@@ -1867,6 +1877,83 @@ export default function CropsaDataCenterApp() {
                       ))}
                     </div>
                   )}
+                </div>
+              )}
+
+              {/* Classified Antigravity Folders & Files Explorer */}
+              {agyFolders.length > 0 && (
+                <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-xs space-y-5">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-900">مجلدات وملفات Antigravity المصنفة</h4>
+                      <p className="text-[11px] text-slate-400">قواعد البيانات، الفواتير، العملاء، الحضور، التقارير، وأرشيف المشاريع الكامل</p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+                    {agyFolders.map((af: any) => (
+                      <button
+                        key={af.id}
+                        onClick={() => setSelectedAgyFolderId(af.id)}
+                        className={`p-3.5 rounded-2xl border text-right transition-all cursor-pointer flex items-center justify-between ${
+                          selectedAgyFolderId === af.id
+                            ? 'bg-emerald-50 border-emerald-500 shadow-xs'
+                            : 'bg-slate-50/70 border-slate-200 hover:bg-white hover:border-emerald-300'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <FolderIcon className={`w-5 h-5 flex-shrink-0 ${selectedAgyFolderId === af.id ? 'text-emerald-600' : 'text-slate-400'}`} />
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-slate-900 truncate">{af.name}</p>
+                            <p className="text-[10px] text-slate-400">{af.files_count} ملف</p>
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+
+                  {(() => {
+                    const activeAgy = agyFolders.find((x: any) => x.id === selectedAgyFolderId) || agyFolders[0];
+                    if (!activeAgy) return null;
+                    return (
+                      <div className="border border-slate-200 rounded-2xl overflow-hidden">
+                        <div className="bg-slate-50 px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+                          <span className="text-xs font-bold text-slate-800">{activeAgy.name} ({activeAgy.files.length} ملف)</span>
+                        </div>
+                        {activeAgy.files.length === 0 ? (
+                          <div className="p-8 text-center text-xs text-slate-400">لا توجد ملفات في هذا التصنيف حالياً</div>
+                        ) : (
+                          <div className="divide-y divide-slate-100 max-h-96 overflow-y-auto">
+                            {activeAgy.files.map((f: any) => (
+                              <div key={f.id} className="px-4 py-3 flex items-center justify-between hover:bg-slate-50 text-xs">
+                                <div className="flex items-center gap-3 min-w-0">
+                                  <FileText className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+                                  <div className="min-w-0">
+                                    <p className="font-bold text-slate-900 truncate max-w-md">{f.original_name}</p>
+                                    <p className="text-[10px] text-slate-400 font-mono">{formatBytes(f.file_size)}</p>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    onClick={() => setSelectedFileForPreview(f)}
+                                    className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    فتح
+                                  </button>
+                                  <a
+                                    href={`${API_BASE}/files/${f.id}/download`}
+                                    className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-semibold"
+                                  >
+                                    تحميل
+                                  </a>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
 

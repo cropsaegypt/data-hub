@@ -12,6 +12,48 @@ from pathlib import Path
 
 router = APIRouter(prefix="/backup", tags=["النسخ الاحتياطي ومشاريع Antigravity"])
 
+@router.get("/antigravity-folders")
+def list_antigravity_classified_folders(
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin)
+):
+    """جلب مجلدات وملفات Antigravity المصنفة لصفحة قواعد البيانات والنسخ فقط"""
+    from app.database.models import Folder, ArchivedFile
+    from sqlalchemy import func
+
+    folders = db.query(Folder).filter(
+        Folder.is_deleted == False,
+        Folder.department == "Antigravity"
+    ).order_by(Folder.id.asc()).all()
+
+    result = []
+    for f in folders:
+        files = db.query(ArchivedFile).filter(
+            ArchivedFile.folder_id == f.id,
+            ArchivedFile.is_deleted == False
+        ).order_by(ArchivedFile.created_at.desc()).all()
+        if f.parent_id is None and len(files) == 0:
+            continue
+        result.append({
+            "id": f.id,
+            "name": f.name,
+            "files_count": len(files),
+            "files": [
+                {
+                    "id": x.id,
+                    "original_name": x.original_name,
+                    "file_size": x.file_size,
+                    "file_category": x.file_category,
+                    "mime_type": x.mime_type,
+                    "is_synced_gdrive": x.is_synced_gdrive,
+                    "gdrive_link": x.gdrive_link,
+                    "created_at": x.created_at.isoformat() if x.created_at else None
+                }
+                for x in files
+            ]
+        })
+    return {"folders": result}
+
 @router.get("/projects")
 def list_projects(current_user: User = Depends(get_current_user)):
     projects = BackupService.list_antigravity_projects()
