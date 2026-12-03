@@ -77,7 +77,6 @@ def init_db():
             db.add(f_erp)
             db.commit()
             db.refresh(f_erp)
-            db.add(Folder(name="نسخ قواعد البيانات اليومية (SQL Dumps)", department="ERP", color="indigo", parent_id=f_erp.id, creator_id=admin.id))
             db.add(Folder(name="سجلات حركة المخازن والمالية", department="ERP", color="indigo", parent_id=f_erp.id, creator_id=admin.id))
 
             # 5. Reports & Growth
@@ -99,6 +98,48 @@ def init_db():
             logger.info("Cropsa Data Center official department folders seeded successfully.")
 
         db.commit()
+
+        # Hydrate extra folders/files from Firebase Firestore on Serverless cold start
+        try:
+            from app.services.firebase_service import FirebaseService
+            from app.database.models import ArchivedFile
+            fs_db = FirebaseService.get_db()
+            if fs_db is not None:
+                for doc in fs_db.collection("folders").stream():
+                    d = doc.to_dict() or {}
+                    fid = d.get("id")
+                    if fid and not db.query(Folder).filter(Folder.id == fid).first() and not d.get("is_deleted"):
+                        db.add(Folder(
+                            id=fid,
+                            name=d.get("name", "Folder"),
+                            department=d.get("department"),
+                            color=d.get("color", "emerald"),
+                            parent_id=d.get("parent_id"),
+                            creator_id=admin.id if admin else 1,
+                            is_deleted=False,
+                        ))
+                db.commit()
+                for doc in fs_db.collection("files").stream():
+                    d = doc.to_dict() or {}
+                    fid = d.get("id")
+                    if fid and not db.query(ArchivedFile).filter(ArchivedFile.id == fid).first():
+                        db.add(ArchivedFile(
+                            id=fid,
+                            filename=d.get("original_name", "file"),
+                            original_name=d.get("original_name", "file"),
+                            file_path=f"/tmp/storage/uploads/{d.get('original_name', 'file')}",
+                            file_size=d.get("file_size", 0),
+                            file_category=d.get("file_category", "other"),
+                            hash_sha256=f"fs_{fid}",
+                            folder_id=d.get("folder_id"),
+                            uploader_id=admin.id if admin else 1,
+                            is_synced_gdrive=bool(d.get("is_synced_gdrive")),
+                            gdrive_file_id=d.get("gdrive_file_id"),
+                            gdrive_link=d.get("gdrive_link"),
+                        ))
+                db.commit()
+        except Exception as fe:
+            logger.warning(f"Firestore hydration skipped: {fe}")
     finally:
         db.close()
 
