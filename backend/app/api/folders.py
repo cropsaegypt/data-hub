@@ -20,8 +20,8 @@ def list_folders(
 ):
     query = db.query(Folder).filter(Folder.is_deleted == False)
 
-    # Keep normal folders list strictly for Cropsa business departments
-    if not department or "antigravity" not in department.lower():
+    # Hide Antigravity folders from non-admin users
+    if current_user.role != UserRole.ADMIN.value:
         query = query.filter(~Folder.name.ilike('%Antigravity%'))
 
     allowed_ids = get_user_allowed_folder_ids(current_user, db)

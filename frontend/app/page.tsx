@@ -941,7 +941,7 @@ export default function CropsaDataCenterApp() {
               {!sidebarCollapsed && libraryMenuOpen && (
                 <div className="pr-3 mr-3 border-r-2 border-emerald-100 space-y-1 pt-1">
                   <div className="flex items-center justify-between px-2 py-1 text-[10px] font-bold text-slate-400">
-                    <span>المجلدات ({folders.filter((f: any) => !f.name.toLowerCase().includes('antigravity')).length})</span>
+                    <span>المجلدات ({folders.filter((f: any) => currentUser?.role === 'admin' || !f.name.toLowerCase().includes('antigravity')).length})</span>
                     {(currentUser.role === 'admin' || userHasPerm('upload')) && (
                       <button
                         onClick={() => setShowNewFolderModal(true)}
@@ -953,10 +953,10 @@ export default function CropsaDataCenterApp() {
                     )}
                   </div>
 
-                  {folders.filter((f: any) => !f.name.toLowerCase().includes('antigravity')).map((f: any) => {
+                  {folders.filter((f: any) => currentUser?.role === 'admin' || !f.name.toLowerCase().includes('antigravity')).map((f: any) => {
                     const isExpanded = !!expandedFolders[f.id];
                     const isSelected = activeTab === 'drive' && currentFolderId === f.id;
-                    const subList = allFlatFolders.filter(sf => sf.parent_id === f.id && !sf.name.toLowerCase().includes('antigravity'));
+                    const subList = allFlatFolders.filter(sf => sf.parent_id === f.id && (currentUser?.role === 'admin' || !sf.name.toLowerCase().includes('antigravity')));
 
                     return (
                       <div key={f.id} className="space-y-0.5">
